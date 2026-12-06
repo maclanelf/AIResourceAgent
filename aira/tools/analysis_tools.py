@@ -41,7 +41,10 @@ def _advice(analysis: dict) -> list[str]:
 
     volume_groups = [group for group in groups if group.get("kind") != "single"]
     if volume_groups:
-        tips.append("每个分卷组只解压 primary 入口文件，不要逐个解压后续分卷。")
+        tips.append("仅对已确认的标准分卷组解压 primary；possible_part_sets 是文件名线索，必须结合格式和上下文判断。")
+
+    if analysis.get("possible_part_sets"):
+        tips.append("发现 .partNN 同名文件候选；这只是名称线索，不会自动合并。结合文件头、inspect_archive、编号/大小和说明判断是否真为分卷。")
 
     hints = analysis.get("password_hints") or []
     info = analysis.get("info_api") or {}
@@ -78,12 +81,13 @@ def make_analysis_tools(settings: Settings) -> list:
         """全面分析准备解压的目录，专门处理分卷、改名、嵌套、多密码等复杂情况。
         返回：
         - groups: 压缩包分组，含 primary 入口文件、实际 format、renamed、分卷完整性、parts、密码线索；
+        - possible_part_sets: 按 .partNN 名称聚合的待判断候选，不能据此直接按分卷解压；
         - text_notes/password_hints: 说明文本与密码线索；
         - seven_zip/password_book: 工具与密码本状态；
         - info_api: 按目录名查询到的解压密码/说明信息（若配置了接口）；
         - advice: 建议的处理顺序。
         path 为空时分析工作目录；recursive 控制是否递归子目录。
-        分析后只对每个分卷组的 primary 调用 extract_archive。"""
+        分析后只对确认的分卷组 primary 调用 extract_archive。"""
         try:
             root = resolve_local(settings, path or ".")
             analysis = analyze_directory(root, recursive=recursive)

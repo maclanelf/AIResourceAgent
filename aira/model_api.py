@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 from typing import Any
+from urllib.parse import urlsplit, urlunsplit
 
 import requests
 
@@ -22,10 +23,21 @@ def fetch_available_models(
     if not key:
         raise ModelListError("API Key 不能为空")
 
-    if base.lower().endswith("/v1"):
-        urls = [base + "/models"]
+    # Users may paste either the API root or a chat/completions URL copied
+    # from provider documentation. Model discovery always targets /models.
+    parsed = urlsplit(base)
+    path = parsed.path.rstrip("/")
+    query = parsed.query
+    fragment = parsed.fragment
+    for suffix in ("/chat/completions", "/completions", "/responses"):
+        if path.lower().endswith(suffix):
+            path = path[: -len(suffix)].rstrip("/")
+            break
+    normalized_base = urlunsplit((parsed.scheme, parsed.netloc, path, query, fragment)).rstrip("/")
+    if normalized_base.lower().endswith("/v1"):
+        urls = [normalized_base + "/models"]
     else:
-        urls = [base + "/models", base + "/v1/models"]
+        urls = [normalized_base + "/v1/models", normalized_base + "/models"]
 
     headers = {
         "Authorization": f"Bearer {key}",

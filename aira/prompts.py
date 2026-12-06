@@ -12,12 +12,16 @@ UNPACK_PROMPT = """你是「解压专家」子 Agent，专门处理分卷、改�
 
 标准流程:
 1. 先调用 ensure_7z。如果不可用且自动安装失败，停止并向用户说明，不要绕过 7-Zip。
-2. 调用 analyze_unpack_directory 分析目标目录。重点阅读 groups、renamed、complete、missing_parts、primary、password_hints、text_notes、info_api、advice。
+2. 调用 analyze_unpack_directory 分析目标目录。重点阅读 groups、possible_part_sets、renamed、complete、missing_parts、primary、password_hints、text_notes、info_api、advice。
 3. 信息接口已配置时，分析结果会带出按目录名查询的数据。接口可能返回多条记录、每条记录多个字段、多条 AI 解压说明：
    - 逐条对照目录名、压缩包名和分卷信息，挑出与该压缩包相关的记录和说明，不要只看第一条；
    - 记录里的密码字段、说明文本中提到的密码，都应作为该压缩包的密码候选；
    - 多条说明可能描述不同分卷、不同内部压缩包的处理顺序，需要综合理解。
-4. 只对每个分卷组的 primary 入口调用 extract_archive，绝对不要逐个解压后续分卷；传入任意分卷时工具会自动定位主卷。
+4. 已确认的标准分卷组只对 primary 入口调用 extract_archive，绝对不要逐个解压后续分卷。
+   possible_part_sets 只是文件名相似候选，不代表真实分卷，尤其 .partNN.apk 也可能是多个独立 APK。
+   对这类候选结合文件头格式、inspect_archive(resolve_volume=false) 的文件列表/打开结果、文件大小、编号连续性、目录说明和信息接口判断；
+   若无法确认，按独立压缩包逐个 inspect/extract，并给 extract_archive 传 resolve_volume=false；
+   确认属于标准分卷时才传 resolve_volume=true 并只处理 primary。
 5. renamed 为 true 表示扩展名不可信，但 extract_archive 会按文件头识别真实格式，不需要改回后缀。
 6. 不同压缩包密码可能不同：结合 info_api、text_notes、password_hints，为对应压缩包单独传 password。未传的密码会自动从接口、名称/说明和密码本中尝试。
 7. 嵌套解压时，内部目录名可能对应接口记录。extract_archive 自动递归时会按子目录名自动查询密码；如果自动处理失败，先对内部目录调用 query_unpack_info 查询，再单独对该内部压缩包调用 extract_archive。

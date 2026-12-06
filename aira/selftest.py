@@ -199,6 +199,24 @@ def run_selftest() -> int:
 
         results.append(_check("分卷分析与解压", test_split_volume))
 
+        def test_apk_part_candidate() -> str:
+            case = root / "apk_split_case"
+            case.mkdir()
+            first = case / "vyVlNAZj.part01.apk"
+            second = case / "vyVlNAZj.part02.apk"
+            first.write_bytes(b"PK\x03\x04first")
+            second.write_bytes(b"second")
+
+            analysis = analyze_directory(case)
+            assert all(group["kind"] == "single" for group in analysis["groups"]), analysis["groups"]
+            candidates = analysis["possible_part_sets"]
+            assert len(candidates) == 1, candidates
+            assert len(candidates[0]["parts"]) == 2, candidates
+            assert resolve_volume_entry(second) == second
+            return "保留独立项并提供名称候选"
+
+        results.append(_check("APK 分卷名称候选", test_apk_part_candidate))
+
         def test_password_book() -> str:
             book = root / "password_book.txt"
             book.write_text("wrong\n测试资源----book-pass\n", encoding="utf-8")

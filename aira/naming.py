@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
 from typing import Any
 
@@ -15,6 +16,7 @@ from aira.passwords import (
 
 SKIP_DIRS = {".aira", "__pycache__", ".git", ".svn", ".idea", ".vscode"}
 NOTE_KEY_RE = PASSWORD_KEY_RE
+PART_NAME_RE = re.compile(r"^(?P<base>.+)\.part(?P<num>\d+)\.(?P<ext>[^.]+)$", re.IGNORECASE)
 
 
 def _iter_files(root: Path, recursive: bool, max_files: int) -> tuple[list[Path], bool]:
@@ -62,6 +64,43 @@ def _record(path: Path) -> dict[str, Any]:
         "volume": info["volume"],
         "is_archive": info["effective_format"] != "unknown" or info["volume"] is not None,
     }
+
+
+def _part_name_candidates(files: list[Path]) -> list[dict[str, Any]]:
+    possible: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
+    for path in files:
+        match = PART_NAME_RE.match(path.name)
+        if match is None:
+            continue
+        try:
+            size = path.stat().st_size
+        except OSError:
+            size = 0
+        info = format_info(path)
+        key = (str(path.parent).lower(), match.group("base").lower(), match.group("ext").lower())
+        possible.setdefault(key, []).append(
+            {
+                "path": str(path),
+                "name": path.name,
+                "part_number": int(match.group("num")),
+                "size": size,
+                "detected_format": info["effective_format"],
+                "sniffed_format": info["sniffed_format"],
+            }
+        )
+
+    candidates = []
+    for parts in possible.values():
+        if len(parts) < 2:
+            continue
+        parts.sort(key=lambda item: item["part_number"])
+        candidates.append(
+            {
+                "reason": "文件名具有相同主体和 .partNN 后缀；仅为待判断候选，不代表确认是分卷压缩包。",
+                "parts": parts,
+            }
+        )
+    return candidates
 
 
 def _select_primary(records: list[dict[str, Any]], base_file: Path | None, kind: str) -> Path | None:
@@ -403,6 +442,7 @@ def analyze_directory(
         "truncated": truncated,
         "other_file_count": other_files,
         "groups": groups,
+        "possible_part_sets": _part_name_candidates(files),
         "password_hints": all_hints[:40],
         "text_notes": text_notes,
         "summary": {

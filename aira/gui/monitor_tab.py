@@ -340,6 +340,7 @@ class MonitorTab(ttk.Frame):
             "开始",
             f"已监控 {len(directories)} 个目录，文件稳定阈值 {settings.watch_stable_seconds:g} 秒。",
         )
+        threading.Thread(target=self._scan_existing_safe, daemon=True).start()
 
     def stop_monitoring(self, show_log: bool = True) -> None:
         for watcher in self.watchers:

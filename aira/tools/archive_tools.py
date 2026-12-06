@@ -62,13 +62,14 @@ def make_archive_tools(
             return to_json(error_payload(exc))
 
     @tool
-    def inspect_archive(path: str, password: str = "") -> str:
+    def inspect_archive(path: str, password: str = "", resolve_volume: bool = True) -> str:
         """查看压缩包概览：实际格式、是否改名、是否加密、文件数量与部分文件名。
-        path 支持分卷中的任意一卷（会自动定位主卷）。不会执行解压。
+         path 支持分卷中的任意一卷（会自动定位主卷）。不会执行解压。
+         resolve_volume: 是否按标准分卷规则自动定位主卷；模型判断为独立文件时传 false。
         password 可选；也会自动尝试环境变量密码、名称/说明线索和密码本。"""
         try:
             archive_path = resolve_local(settings, path)
-            if is_volume_name(archive_path.name):
+            if resolve_volume and is_volume_name(archive_path.name):
                 archive_path = resolve_volume_entry(archive_path).resolve()
             candidates, _ = build_password_candidates(
                 settings,
@@ -80,20 +81,28 @@ def make_archive_tools(
                 archive_path,
                 passwords=candidates,
                 seven_zip_path=seven or settings.seven_zip_path,
+                resolve_volume=resolve_volume,
             )
             return to_json(report)
         except Exception as exc:
             return to_json(error_payload(exc))
 
     @tool
-    def extract_archive(path: str, dest: str = "", password: str = "", recurse: bool = True) -> str:
+    def extract_archive(
+        path: str,
+        dest: str = "",
+        password: str = "",
+        recurse: bool = True,
+        resolve_volume: bool = True,
+    ) -> str:
         """解压压缩包，自动识别真实格式，支持改名压缩包、分卷、嵌套与多密码。
-        path: 压缩包路径（绝对路径或相对工作目录）；传分卷中任意一卷会自动切换到主卷。
+         path: 压缩包路径（绝对路径或相对工作目录）；resolve_volume=true 时传分卷中任意一卷会自动切换到主卷。
         dest: 输出目录；留空则解压到主压缩包同级的同名文件夹。
         password: 针对这个压缩包的明确密码（不同压缩包可分别传入）。
         还会自动尝试：解压信息接口中的密码、压缩包名称/说明文本中的密码、
         以及密码本（默认 D:\\password.txt）。
         recurse: 是否自动解压内部嵌套的压缩包。
+        resolve_volume: 是否按标准分卷规则自动定位主卷；默认为 true。模型已判断为独立文件时传 false。
         返回输出目录、文件数、文件清单、密码来源统计与错误信息。"""
         try:
             availability = sevenzip.status(settings)
@@ -107,7 +116,7 @@ def make_archive_tools(
                 )
             seven_path = availability.get("path") or settings.seven_zip_path
             archive_path = resolve_local(settings, path)
-            if is_volume_name(archive_path.name):
+            if resolve_volume and is_volume_name(archive_path.name):
                 archive_path = resolve_volume_entry(archive_path).resolve()
             extra_passwords = [] if password.strip() else _api_password_hints(settings, archive_path)
             candidates, sources = build_password_candidates(
@@ -129,6 +138,7 @@ def make_archive_tools(
                 seven_zip_path=seven_path,
                 password_provider=password_provider,
                 progress=progress,
+                resolve_volume=resolve_volume,
             )
             report["password_sources"] = sources
             report_file = save_report(settings, "extract", report)

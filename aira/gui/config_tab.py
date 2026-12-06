@@ -423,7 +423,8 @@ class ConfigTab(ttk.Frame):
             try:
                 models = fetch_available_models(base_url, api_key)
             except Exception as exc:
-                self.after(0, lambda: self._models_failed(str(exc)))
+                error = str(exc)
+                self.after(0, lambda error=error: self._models_failed(error))
                 return
             self.after(0, lambda: self._models_loaded(models))
 

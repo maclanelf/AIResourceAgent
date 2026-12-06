@@ -26,6 +26,15 @@ USER_AGENT = "AIResourceAgent/0.1"
 _VERSION_CACHE: dict[tuple[str, int, int], str] = {}
 
 
+def hidden_process_options() -> dict[str, Any]:
+    if os.name != "nt":
+        return {}
+    startup_info = subprocess.STARTUPINFO()
+    startup_info.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+    startup_info.wShowWindow = subprocess.SW_HIDE
+    return {"startupinfo": startup_info, "creationflags": subprocess.CREATE_NO_WINDOW}
+
+
 class SevenZipError(RuntimeError):
     pass
 
@@ -118,6 +127,7 @@ def probe_version(path: str) -> str:
             stderr=subprocess.STDOUT,
             timeout=20,
             check=False,
+            **hidden_process_options(),
         )
     except (OSError, subprocess.TimeoutExpired):
         return ""
@@ -271,6 +281,7 @@ def _extract_extra_with_7zr(extra_file: Path, extract_root: Path, target: Path) 
             stderr=subprocess.PIPE,
             timeout=600,
             check=False,
+            **hidden_process_options(),
         )
     except (OSError, subprocess.TimeoutExpired):
         return False

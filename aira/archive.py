@@ -22,7 +22,7 @@ from aira.formats import (
     volume_format,
 )
 from aira.naming import resolve_volume_entry
-from aira.sevenzip import resolve_7z
+from aira.sevenzip import hidden_process_options, resolve_7z
 
 
 class ArchiveError(RuntimeError):
@@ -174,6 +174,7 @@ def _seven_zip_extract(
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
+                **hidden_process_options(),
             )
 
             def reader() -> None:
@@ -499,6 +500,7 @@ def extract_archive(
     max_files: int = 500,
     password_provider: Callable[[Path], Iterable[str]] | None = None,
     progress: Callable[[str], None] | None = None,
+    resolve_volume: bool = True,
 ) -> dict[str, Any]:
     requested = Path(archive).expanduser().resolve()
     if not requested.is_file():
@@ -506,7 +508,7 @@ def extract_archive(
 
     src = requested
     resolved_volume = False
-    if is_volume_name(requested.name):
+    if resolve_volume and is_volume_name(requested.name):
         candidate = resolve_volume_entry(requested).expanduser().resolve()
         if candidate != requested and candidate.is_file():
             src = candidate
@@ -578,7 +580,7 @@ def extract_archive(
         extracted_inputs: set[str] = set()
         for inner in candidates:
             entry = inner
-            if is_volume_name(inner.name):
+            if resolve_volume and is_volume_name(inner.name):
                 volume_entry = resolve_volume_entry(inner)
                 if volume_entry.resolve() != inner.resolve():
                     continue
@@ -609,6 +611,7 @@ def extract_archive(
                     max_files=max_files,
                     password_provider=password_provider,
                     progress=progress,
+                    resolve_volume=resolve_volume,
                 )
                 nested.append(report)
             except Exception as exc:
@@ -646,13 +649,14 @@ def inspect_archive(
     passwords: list[str] | None = None,
     seven_zip_path: str = "",
     max_names: int = 50,
+    resolve_volume: bool = True,
 ) -> dict[str, Any]:
     requested = Path(archive).expanduser().resolve()
     if not requested.is_file():
         raise FileNotFoundError(f"压缩包不存在: {requested}")
     src = requested
     resolved_volume = False
-    if is_volume_name(requested.name):
+    if resolve_volume and is_volume_name(requested.name):
         candidate = resolve_volume_entry(requested).expanduser().resolve()
         if candidate != requested and candidate.is_file():
             src = candidate
@@ -739,6 +743,7 @@ def inspect_archive(
                         stderr=subprocess.PIPE,
                         timeout=120,
                         check=False,
+                        **hidden_process_options(),
                     )
                 except subprocess.TimeoutExpired:
                     break
