@@ -342,12 +342,11 @@ class ConfigTab(ttk.Frame):
     def _build_password_section(self) -> None:
         section = self._section("密码本")
         self._entry(section, 0, "密码本路径", "PASSWORD_BOOK_PATH", browse="file")
-        self._entry(section, 1, "密码本最多尝试", "PASSWORD_BOOK_MAX_CANDIDATES")
         ttk.Label(
             section,
-            text="解压出来的文件只要仍是压缩包，就会继续自动解压，不设层数限制。",
+            text="密码本每行一个密码；查询接口未提供密码时，将依次尝试全部有效候选。",
             foreground="#888888",
-        ).grid(row=2, column=0, columnspan=3, sticky="w", pady=(4, 0))
+        ).grid(row=1, column=0, columnspan=3, sticky="w", pady=(4, 0))
 
     def _build_seven_section(self) -> None:
         section = self._section("7-Zip")
@@ -466,7 +465,6 @@ class ConfigTab(ttk.Frame):
             "MODEL": settings.model,
             "WATCH_STABLE_SECONDS": settings.watch_stable_seconds,
             "PASSWORD_BOOK_PATH": settings.password_book_path,
-            "PASSWORD_BOOK_MAX_CANDIDATES": settings.password_book_max_candidates,
             "SEVEN_ZIP_PATH": settings.seven_zip_path,
             "UNPACK_INFO_API_URL": settings.unpack_info_api_url,
             "UNPACK_INFO_API_TIMEOUT": settings.unpack_info_api_timeout,
@@ -565,7 +563,6 @@ class ConfigTab(ttk.Frame):
             exclude_keywords = ",".join(parse_exclude_keywords(exclude_text))
 
             self._validated("WATCH_STABLE_SECONDS", float, "文件稳定秒数", 0.5)
-            self._validated("PASSWORD_BOOK_MAX_CANDIDATES", int, "密码本最多尝试", 1)
             self._validated("UNPACK_INFO_API_TIMEOUT", int, "接口超时", 1)
             self._validated("WEBDAV_TIMEOUT", int, "WebDAV 超时", 1)
             self._validated("WEBDAV_MAX_WORKERS", int, "并加上传数", 1)
@@ -585,9 +582,6 @@ class ConfigTab(ttk.Frame):
                 ),
                 "AUTO_CLEAN_JUNK": bool(self.vars["AUTO_CLEAN_JUNK"].get()),
                 "PASSWORD_BOOK_PATH": str(self.vars["PASSWORD_BOOK_PATH"].get()).strip(),
-                "PASSWORD_BOOK_MAX_CANDIDATES": str(
-                    self.vars["PASSWORD_BOOK_MAX_CANDIDATES"].get()
-                ).strip(),
                 "SEVEN_ZIP_PATH": str(self.vars["SEVEN_ZIP_PATH"].get()).strip(),
                 "UNPACK_INFO_API_URL": str(
                     self.vars["UNPACK_INFO_API_URL"].get()

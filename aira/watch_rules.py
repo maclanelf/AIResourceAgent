@@ -1,7 +1,25 @@
 from __future__ import annotations
 
 import re
+from pathlib import Path
 from typing import Iterable
+
+OUTPUT_DIR_NAME = "解压结果"
+IGNORE_NAMES = {"desktop.ini", "thumbs.db", ".ds_store"}
+
+
+def ignored_resource_directory(name: str) -> bool:
+    folded = name.casefold()
+    return folded in {OUTPUT_DIR_NAME.casefold(), ".aira"} or folded.startswith(".aira-")
+
+
+def is_link(path: Path) -> bool:
+    if path.is_symlink():
+        return True
+    try:
+        return getattr(path.lstat(), "st_reparse_tag", 0) == 0xA0000003  # Windows junction
+    except FileNotFoundError:
+        return False
 
 DEFAULT_WATCH_EXCLUDE_KEYWORDS = (
     "crdownload",

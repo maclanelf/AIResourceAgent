@@ -5,7 +5,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-from aira.formats import format_info, is_archive_name, match_volume, suggest_dest_name
+from aira.formats import format_info, is_archive_name, match_volume, probe_archive_format, sniff_format, suggest_dest_name
 from aira.passwords import (
     PASSWORD_KEY_RE,
     TEXT_SUFFIXES,
@@ -16,7 +16,38 @@ from aira.passwords import (
 
 SKIP_DIRS = {".aira", "__pycache__", ".git", ".svn", ".idea", ".vscode"}
 NOTE_KEY_RE = PASSWORD_KEY_RE
-PART_NAME_RE = re.compile(r"^(?P<base>.+)\.part(?P<num>\d+)\.(?P<ext>[^.]+)$", re.IGNORECASE)
+NUMBERED_NAME_PATTERNS = (
+    re.compile(r"^(?P<base>.+?)\.part(?P<num>\d{1,6})(?P<tail>\.[^.]+)$", re.IGNORECASE),
+    re.compile(r"^(?P<base>.+?)[._ -](?P<num>\d{1,6})(?P<tail>(?:\.[^.]+)*)$", re.IGNORECASE),
+    re.compile(r"^(?P<base>.+?)(?P<marker>\.7z|\.zip)\.(?P<num>\d{3,})$", re.IGNORECASE),
+    re.compile(r"^(?P<base>.+)\.r(?P<num>\d{2,3})$", re.IGNORECASE),
+)
+_ANNOTATED_7Z_VOLUME = re.compile(r"(?P<base>.+)\.7z\.(?P<num>[0-9]{3,6})(?P<note>\D.*)?", re.I)
+
+
+def annotated_7z_group(paths: list[Path]) -> dict[str, Any] | None:
+    """Recognize a numbered 7z stream with trailing filename annotations."""
+    entries = [(path, _ANNOTATED_7Z_VOLUME.fullmatch(path.name)) for path in paths]
+    if len(entries) < 2 or any(match is None for _, match in entries):
+        return None
+    base = entries[0][1]["base"]
+    if any(match["base"].casefold() != base.casefold() or path.parent != paths[0].parent
+           for path, match in entries) or not any(match["note"] for _, match in entries):
+        return None
+    ordered = sorted((int(match["num"]), path) for path, match in entries)
+    numbers = [number for number, _ in ordered]
+    if numbers != list(range(1, len(entries) + 1)) or sniff_format(ordered[0][1]) != "7z":
+        return None
+    return {"base": base, "parts": [str(path) for _, path in ordered], "numbers": numbers}
+
+
+def annotated_7z_groups(paths: list[Path]) -> list[dict[str, Any]]:
+    groups: dict[tuple[Path, str], list[Path]] = {}
+    for path in paths:
+        match = _ANNOTATED_7Z_VOLUME.fullmatch(path.name)
+        if match:
+            groups.setdefault((path.parent, match["base"].casefold()), []).append(path)
+    return [group for members in groups.values() if (group := annotated_7z_group(members))]
 
 
 def _iter_files(root: Path, recursive: bool, max_files: int) -> tuple[list[Path], bool]:
@@ -47,8 +78,11 @@ def _iter_files(root: Path, recursive: bool, max_files: int) -> tuple[list[Path]
     return files, truncated
 
 
-def _record(path: Path) -> dict[str, Any]:
+def _record(path: Path, detected_format: str | None = None) -> dict[str, Any]:
     info = format_info(path)
+    detected = detected_format or info["effective_format"]
+    if detected == "unknown":
+        detected = probe_archive_format(path)
     try:
         size = path.stat().st_size
     except OSError:
@@ -59,17 +93,18 @@ def _record(path: Path) -> dict[str, Any]:
         "size": size,
         "extension_format": info["extension_format"],
         "sniffed_format": info["sniffed_format"],
-        "effective_format": info["effective_format"],
-        "renamed": info["renamed"],
+        "effective_format": detected,
+        "renamed": info["renamed"] or (detected != "unknown" and info["extension_format"] == "unknown"),
         "volume": info["volume"],
-        "is_archive": info["effective_format"] != "unknown" or info["volume"] is not None,
+        "is_archive": detected != "unknown" or info["volume"] is not None,
     }
 
 
 def _part_name_candidates(files: list[Path]) -> list[dict[str, Any]]:
-    possible: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
+    possible: dict[tuple[str, str, str, str], list[dict[str, Any]]] = {}
     for path in files:
-        match = PART_NAME_RE.match(path.name)
+        pattern = next((item for item in NUMBERED_NAME_PATTERNS if item.match(path.name)), None)
+        match = pattern.match(path.name) if pattern else None
         if match is None:
             continue
         try:
@@ -77,7 +112,10 @@ def _part_name_candidates(files: list[Path]) -> list[dict[str, Any]]:
         except OSError:
             size = 0
         info = format_info(path)
-        key = (str(path.parent).lower(), match.group("base").lower(), match.group("ext").lower())
+        groups = match.groupdict()
+        suffix = (groups.get("tail") or groups.get("marker") or "").lower()
+        kind = pattern.pattern
+        key = (str(path.parent).lower(), kind, match.group("base").lower(), suffix)
         possible.setdefault(key, []).append(
             {
                 "path": str(path),
@@ -96,11 +134,100 @@ def _part_name_candidates(files: list[Path]) -> list[dict[str, Any]]:
         parts.sort(key=lambda item: item["part_number"])
         candidates.append(
             {
-                "reason": "文件名具有相同主体和 .partNN 后缀；仅为待判断候选，不代表确认是分卷压缩包。",
+                "reason": "文件名具有相同主体和编号结构；仅为待判断候选，不代表确认是分卷压缩包。",
                 "parts": parts,
             }
         )
     return candidates
+
+
+def _numbered_name_candidates(files: list[Path]) -> list[dict[str, Any]]:
+    grouped: dict[tuple[str, str, str, str], list[dict[str, Any]]] = {}
+    for path in files:
+        pattern = next((item for item in NUMBERED_NAME_PATTERNS if item.match(path.name)), None)
+        match = pattern.match(path.name) if pattern else None
+        if match is None:
+            continue
+        groups = match.groupdict()
+        suffix = (groups.get("tail") or groups.get("marker") or "").casefold()
+        key = (str(path.parent).casefold(), pattern.pattern, match.group("base").casefold(), suffix)
+        try:
+            size = path.stat().st_size
+        except OSError:
+            size = 0
+        info = format_info(path)
+        grouped.setdefault(key, []).append({
+            "path": str(path), "name": path.name, "part_number": int(match.group("num")),
+            "size": size, "detected_format": info["effective_format"],
+            "sniffed_format": info["sniffed_format"],
+        })
+    result = []
+    for annotated in annotated_7z_groups(files):
+        parts = []
+        for number, name in zip(annotated["numbers"], annotated["parts"]):
+            path = Path(name)
+            info = format_info(path)
+            parts.append({"path": str(path), "name": path.name, "part_number": number,
+                          "size": _record(path)["size"], "detected_format": info["effective_format"],
+                          "sniffed_format": info["sniffed_format"]})
+        result.append({"reason": "7z 首卷可由文件头识别，编号分卷文件名带有尾注；需用 7-Zip 验证。",
+                       "continuous": True, "parts": parts})
+    for parts in grouped.values():
+        if len(parts) < 2:
+            continue
+        parts.sort(key=lambda item: item["part_number"])
+        numbers = [item["part_number"] for item in parts]
+        result.append({
+            "reason": "文件名具有相同主体和编号结构；仅为待判断候选，不代表真实分卷。",
+            "continuous": numbers == list(range(numbers[0], numbers[-1] + 1)),
+            "parts": parts,
+        })
+    return result
+
+
+def numbered_name_group(path: str | Path) -> dict[str, Any] | None:
+    """Group siblings by a recognized numeric filename structure, without assuming format."""
+    source = Path(path).expanduser().resolve()
+    split = _ANNOTATED_7Z_VOLUME.fullmatch(source.name)
+    if split:
+        siblings = []
+        for item in source.parent.iterdir():
+            match = _ANNOTATED_7Z_VOLUME.fullmatch(item.name)
+            if match and match["base"].casefold() == split["base"].casefold() and item.is_file():
+                siblings.append(item)
+        annotated = annotated_7z_group(siblings)
+        if annotated:
+            return {**annotated, "continuous": True, "suffix": ".7z"}
+    selected = next((pattern for pattern in NUMBERED_NAME_PATTERNS if pattern.match(source.name)), None)
+    if selected is None:
+        return None
+    parsed = selected.match(source.name)
+    assert parsed is not None
+    base = parsed.group("base").casefold()
+    suffix = (parsed.groupdict().get("tail") or parsed.groupdict().get("marker") or "").casefold()
+    members: list[tuple[int, Path]] = []
+    try:
+        for sibling in source.parent.iterdir():
+            match = selected.match(sibling.name)
+            if not sibling.is_file() or match is None:
+                continue
+            candidate_suffix = (match.groupdict().get("tail") or match.groupdict().get("marker") or "").casefold()
+            if match.group("base").casefold() == base and candidate_suffix == suffix:
+                members.append((int(match.group("num")), sibling.resolve()))
+    except OSError:
+        return None
+    members.sort(key=lambda item: item[0])
+    if len(members) < 2 or len({number for number, _ in members}) != len(members):
+        return None
+    numbers = [number for number, _ in members]
+    return {
+        "pattern": selected.pattern,
+        "base": parsed.group("base"),
+        "suffix": suffix,
+        "parts": [str(item) for _, item in members],
+        "numbers": numbers,
+        "continuous": numbers == list(range(numbers[0], numbers[-1] + 1)),
+    }
 
 
 def _select_primary(records: list[dict[str, Any]], base_file: Path | None, kind: str) -> Path | None:
@@ -313,10 +440,12 @@ def analyze_directory(
     for path in files:
         if not is_archive_name(path.name):
             info = format_info(path)
-            if info["effective_format"] not in {"zip", "rar", "7z", "tar", "gz", "bz2", "xz"}:
+            if info["effective_format"] == "unknown":
+                info["effective_format"] = probe_archive_format(path)
+            if info["effective_format"] == "unknown":
                 other_files += 1
                 continue
-            record = _record(path)
+            record = _record(path, info["effective_format"])
             records.append(record)
             continue
         record = _record(path)
@@ -324,7 +453,7 @@ def analyze_directory(
         if volume is None:
             records.append(record)
             continue
-        key = (str(path.parent).lower(), volume["kind"], volume["base"].lower())
+        key = (str(path.parent).casefold(), volume["kind"], volume["base"].casefold())
         volume_records.setdefault(key, []).append(record)
         if volume["kind"] == "rar_old" and path.suffix.lower() == ".rar":
             base_lookup[key] = path
@@ -442,7 +571,7 @@ def analyze_directory(
         "truncated": truncated,
         "other_file_count": other_files,
         "groups": groups,
-        "possible_part_sets": _part_name_candidates(files),
+        "possible_part_sets": _numbered_name_candidates(files),
         "password_hints": all_hints[:40],
         "text_notes": text_notes,
         "summary": {

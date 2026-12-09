@@ -1,7 +1,11 @@
 from __future__ import annotations
 
 import re
+import subprocess
 from pathlib import Path
+
+from aira.sevenzip import hidden_process_options
+from aira.sevenzip import resolve_7z
 
 TAR_SUFFIXES = (
     ".tar.gz",
@@ -18,6 +22,7 @@ ARCHIVE_SUFFIXES = (".zip", ".rar", ".7z", ".gz", ".bz2", ".xz") + TAR_SUFFIXES
 VOLUME_PATTERNS: tuple[tuple[str, str, re.Pattern[str]], ...] = (
     ("rar_part", "rar", re.compile(r"^(?P<base>.+)\.part(?P<num>\d+)\.rar$", re.IGNORECASE)),
     ("rar_part", "rar", re.compile(r"^(?P<base>.+)\.part(?P<num>\d+)\.exe$", re.IGNORECASE)),
+    ("rar_part", "rar", re.compile(r"^(?P<base>.+)\.part(?P<num>\d+)\.[^.]+$", re.IGNORECASE)),
     ("rar_old", "rar", re.compile(r"^(?P<base>.+)\.r(?P<num>\d{2,3})$", re.IGNORECASE)),
     ("split_7z", "7z", re.compile(r"^(?P<base>.+)\.7z\.(?P<num>\d{3,})$", re.IGNORECASE)),
     ("split_zip", "zip", re.compile(r"^(?P<base>.+)\.zip\.(?P<num>\d{3,})$", re.IGNORECASE)),
@@ -36,6 +41,7 @@ _MAGIC_SIGNATURES = (
     (b"BZh", "bz2"),
     (b"\xfd7zXZ\x00", "xz"),
 )
+_FORMAT_PROBE_CACHE: dict[tuple[str, int, int, str], str] = {}
 
 
 def is_archive_name(name: str) -> bool:
@@ -156,6 +162,39 @@ def format_info(path: str | Path) -> dict:
         "renamed": renamed,
         "volume": volume,
     }
+
+
+def probe_archive_format(path: str | Path, seven_zip_path: str = "", timeout: int = 8) -> str:
+    """Ask 7-Zip to identify a file whose name and header are inconclusive."""
+    try:
+        seven = resolve_7z(seven_zip_path)
+        if not seven:
+            return "unknown"
+        source = Path(path).resolve()
+        stat = source.stat()
+        key = (str(source).casefold(), stat.st_size, stat.st_mtime_ns, seven.casefold())
+        if key in _FORMAT_PROBE_CACHE:
+            return _FORMAT_PROBE_CACHE[key]
+        proc = subprocess.run(
+            [seven, "l", "-slt", str(source)],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            timeout=timeout,
+            check=False,
+            **hidden_process_options(),
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return "unknown"
+    output = proc.stdout.decode("utf-8", "replace")
+    match = re.search(r"^Type = (.+)$", output, re.MULTILINE)
+    if not match or proc.returncode not in (0, 1):
+        return "unknown"
+    detected = match.group(1).strip().lower()
+    if len(_FORMAT_PROBE_CACHE) >= 4096:
+        _FORMAT_PROBE_CACHE.clear()
+    _FORMAT_PROBE_CACHE[key] = detected
+    return detected
 
 
 def effective_format(path: str | Path) -> str:

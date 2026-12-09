@@ -216,9 +216,19 @@ def scan_directory(
     extension_stats: dict[str, list[int]] = {}
     file_count = 0
     total_bytes = 0
+    directory_records: list[dict[str, Any]] = []
 
     for current, dirs, names in os.walk(base):
         dirs[:] = sorted(name for name in dirs if not _skip_dir(name))
+        for dirname in dirs:
+            directory = Path(current) / dirname
+            relative_dir = _relative(directory, base)
+            signals = _promo_hits(dirname, STRONG_PROMO_KEYWORDS)
+            if signals:
+                directory_records.append({
+                    "path": relative_dir,
+                    "signals": ["目录名含推广关键字: " + "、".join(signals[:6])],
+                })
         for name in sorted(names):
             path = Path(current) / name
             if path.is_symlink():
@@ -411,6 +421,7 @@ def scan_directory(
         "candidate_count": len(candidates),
         "candidate_bytes": candidate_bytes,
         "candidates": candidates[:limit],
+        "directory_candidates": directory_records[:limit],
         "truncated": truncated,
         "archives": archives,
         "archives_truncated": len(archives) >= 100,
@@ -429,6 +440,7 @@ def scan_directory(
 def cleanup_files(
     root: str | Path,
     paths: list[str],
+    directories: list[str] | None = None,
     reason: str = "",
 ) -> dict[str, Any]:
     base = Path(root).expanduser().resolve()
@@ -443,6 +455,7 @@ def cleanup_files(
         "cleaned_bytes": 0,
         "skipped": [],
         "failed": [],
+        "cleaned_directories": [],
     }
 
     try:
@@ -460,9 +473,56 @@ def cleanup_files(
         }
 
     seen: set[str] = set()
+    directory_paths: list[Path] = []
+    for raw in directories or []:
+        candidate = Path(str(raw or "").strip())
+        if not str(raw or "").strip():
+            continue
+        if not candidate.is_absolute():
+            candidate = base / candidate
+        try:
+            resolved = candidate.resolve()
+            relative = resolved.relative_to(base)
+        except (OSError, ValueError):
+            result["skipped"].append({"path": str(raw), "reason": "目录不在清理根目录内"})
+            continue
+        if resolved == base or resolved.is_symlink() or not resolved.is_dir():
+            result["skipped"].append({"path": str(raw), "reason": "不是可清理的普通目录"})
+            continue
+        if any(part.casefold() in SKIP_DIR_NAMES or part.casefold().startswith(".aira") for part in relative.parts):
+            result["skipped"].append({"path": str(raw), "reason": "位于受保护目录"})
+            continue
+        directory_paths.append(resolved)
+
+    for directory in sorted(set(directory_paths), key=lambda item: len(item.parts), reverse=True):
+        if any(parent in directory.parents for parent in directory_paths if parent != directory):
+            continue
+        try:
+            contents = list(directory.rglob("*"))
+            files = [item for item in contents if item.is_file()]
+            if any(item.is_symlink() for item in contents):
+                result["skipped"].append({"path": _relative(directory, base), "reason": "目录中包含符号链接"})
+                continue
+            if any(_is_archive(item) for item in files):
+                result["skipped"].append({"path": _relative(directory, base), "reason": "目录中仍包含压缩包"})
+                continue
+            size = sum(item.stat().st_size for item in files)
+            from send2trash import send2trash
+
+            send2trash(str(directory))
+            result["cleaned_directories"].append({"path": _relative(directory, base), "size": size})
+            result["cleaned_bytes"] += size
+        except Exception as exc:
+            result["failed"].append({"path": _relative(directory, base), "error": f"{type(exc).__name__}: {exc}"})
+
     for raw in paths:
         text = str(raw or "").strip()
         if not text:
+            continue
+        if any(
+            raw_path == resolved or raw_path in resolved.parents
+            for raw_path in directory_paths
+        ):
             continue
         candidate = Path(text)
         if not candidate.is_absolute():

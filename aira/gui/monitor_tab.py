@@ -85,7 +85,7 @@ class MonitorTab(ttk.Frame):
         )
         ttk.Label(
             toolbar,
-            text="新文件自动处理；已有文件可点“立即扫描”补处理",
+            text="按一级子目录处理；已有文件可点“立即扫描”补处理",
             foreground="#94a3b8",
         ).pack(side="left", padx=(16, 0))
         ttk.Label(toolbar, textvariable=self.stats_var, foreground="#64748b").pack(
@@ -291,6 +291,10 @@ class MonitorTab(ttk.Frame):
         for watcher in self.watchers:
             watcher.add_ignore_dir(resolved)
 
+    def _ignore_internal_move(self, path: Path, signature: tuple[int, int]) -> None:
+        for watcher in self.watchers:
+            watcher.ignore_internal_move(path, signature)
+
     def start_monitoring(self, auto: bool = False) -> None:
         if self.running:
             return
@@ -324,6 +328,7 @@ class MonitorTab(ttk.Frame):
                 on_done=self._job_done,
                 on_output_dir=self._register_output_dir,
                 on_job_start=self._job_started,
+                on_internal_move=self._ignore_internal_move,
             )
         except Exception as exc:
             self.log("错误", f"启动监控失败: {type(exc).__name__}: {exc}")
@@ -343,12 +348,14 @@ class MonitorTab(ttk.Frame):
         threading.Thread(target=self._scan_existing_safe, daemon=True).start()
 
     def stop_monitoring(self, show_log: bool = True) -> None:
-        for watcher in self.watchers:
-            watcher.stop()
+        runner = self.runner
+        self.runner = None
+        watchers = self.watchers
         self.watchers = []
-        if self.runner is not None:
-            self.runner.stop()
-            self.runner = None
+        for watcher in watchers:
+            watcher.stop()
+        if runner is not None:
+            runner.stop()
         self._set_running_ui(False)
         if show_log:
             self.log("停止", "监控已停止；正在执行的任务会完成当前步骤。")
@@ -376,9 +383,8 @@ class MonitorTab(ttk.Frame):
 
     def _archive_ready(self, primary: Path) -> None:
         runner = self.runner
-        if runner is None:
-            return
-        runner.submit(primary)
+        if runner is None or not runner.submit(primary):
+            raise RuntimeError("解压任务队列未启动或已停止")
 
         def mark() -> None:
             self.triggered += 1
@@ -395,9 +401,8 @@ class MonitorTab(ttk.Frame):
         self._post(mark)
 
     def _job_done(self, primary: Path, success: bool, summary: str) -> None:
-        if not success:
-            for watcher in self.watchers:
-                watcher.release(primary)
+        for watcher in self.watchers:
+            watcher.release(primary)
 
         def mark() -> None:
             if success:
@@ -434,3 +439,5 @@ class MonitorTab(ttk.Frame):
 
     def shutdown(self) -> None:
         self.stop_monitoring(show_log=False)
+        if self._pulse_after_id is not None:
+            self._cancel_pulse()

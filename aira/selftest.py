@@ -9,6 +9,7 @@ import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Callable
+from unittest.mock import patch
 from urllib.parse import parse_qs, urlparse
 
 from aira import archive as archive_core
@@ -16,9 +17,11 @@ from aira import cleanup as cleanup_core
 from aira.agents.supervisor import build_supervisor
 from aira.agents.worker import build_cleanup_agent, build_unpack_agent, build_upload_agent
 from aira.config import Settings
+from aira.formats import probe_archive_format
 from aira.naming import analyze_directory, resolve_volume_entry
 from aira.sevenzip import ensure_7z, resolve_7z
 from aira.tools.archive_tools import make_unpack_tools
+from aira.tools.common import resolve_local
 from aira.webdav import WebDAVClient
 
 
@@ -91,6 +94,30 @@ def run_selftest() -> int:
         )
         settings.ensure_workdir()
 
+        def test_locked_root_path_resolution() -> str:
+            batch = root / "locked_batch"
+            (batch / "_vol-62ccc").mkdir(parents=True)
+            archive = batch / "_vol-62ccc" / "62ccc.7z.001"
+            archive.touch()
+            resolved = resolve_local(settings, str(archive), batch)
+            assert resolved == archive.resolve(), resolved
+
+            outside = root / "outside.7z"
+            outside.touch()
+            try:
+                resolve_local(settings, str(outside), batch)
+            except ValueError as exc:
+                assert "路径超出当前资源批次" in str(exc), exc
+            else:
+                raise AssertionError("批次外路径未被拒绝")
+
+            case_variant = str(archive).swapcase()
+            if os.name == "nt":
+                assert resolve_local(settings, case_variant, batch) == archive.resolve()
+            return "批次内路径通过，批次外路径拒绝，Windows 大小写路径兼容"
+
+        results.append(_check("锁定批次路径校验", test_locked_root_path_resolution))
+
         def test_extract() -> str:
             sample = root / "sample"
             (sample / "sub").mkdir(parents=True)
@@ -126,6 +153,29 @@ def run_selftest() -> int:
             return f"格式={info['format']}，文件数={info['count']}"
 
         results.append(_check("压缩包检查", test_inspect))
+
+        def test_unknown_extension_archive_probe() -> str:
+            case = root / "unknown_extension"
+            case.mkdir()
+            archive = case / "20260527_004.wim"
+            with zipfile.ZipFile(archive, "w") as zf:
+                zf.writestr("probe.txt", "detected through 7-Zip")
+
+            def run(command, **kwargs):
+                assert command[1:3] == ["l", "-slt"]
+                assert command[-1] == str(archive.resolve())
+                output = b"Type = 7z\r\nPhysical Size = 123\r\n\r\nPath = 20260527_004.wim\r\n"
+                return subprocess.CompletedProcess(command, 0, output)
+
+            with patch("aira.formats.resolve_7z", return_value="7z"), patch(
+                "aira.formats.subprocess.run", side_effect=run
+            ):
+                detected = probe_archive_format(archive)
+            assert detected == "7z", detected
+            assert archive.suffix == ".wim", "探测不得改动源名称"
+            return f"unknown extension detected as {detected} without renaming source"
+
+        results.append(_check("未知扩展名归档探测", test_unknown_extension_archive_probe))
 
         def test_encrypted() -> str:
             encrypted = root / "encrypted.7z"
@@ -216,6 +266,56 @@ def run_selftest() -> int:
             return "保留独立项并提供名称候选"
 
         results.append(_check("APK 分卷名称候选", test_apk_part_candidate))
+
+        def test_encrypted_renamed_volume_probe() -> str:
+            case = root / "encrypted_renamed_volume"
+            case.mkdir()
+            parts = [case / f"bundle.part{number:02d}.apk" for number in (1, 2)]
+            for path in parts:
+                path.write_bytes(b"fixture")
+
+            def probe(test_output: bytes, exit_code: int = 2, volumes: int = 2):
+                def run(command, **kwargs):
+                    if command[1] == "t":
+                        assert Path(command[-1]).name == "bundle.part01.rar"
+                        assert Path(command[-1]).with_name("bundle.part02.rar").is_file()
+                        return subprocess.CompletedProcess(command, exit_code, test_output)
+                    output = f"Type = Rar5\r\nVolumes = {volumes}\r\n".encode()
+                    return subprocess.CompletedProcess(command, 0, output)
+
+                with patch.object(archive_core, "resolve_7z", return_value="7z"), patch.object(
+                    archive_core.subprocess, "run", side_effect=run
+                ):
+                    return archive_core.inspect_numbered_group(parts, [1, 2], "bundle")
+
+            locked = probe(b"Enter password (will not be echoed):\r\nBreak signaled", 255)
+            assert locked["confirmed_volume"] and locked["can_extract"], locked
+            assert locked["password_required"] and not locked["content_verified"], locked
+            missing = probe(b"Enter password", volumes=3)
+            assert missing["missing_parts"] == [3] and not missing["can_extract"], missing
+            damaged = probe(b"Unexpected end of archive\r\nEnter password")
+            assert not damaged["can_extract"], damaged
+            failed = probe(b"Data Error")
+            assert failed["confirmed_volume"] and not failed["can_extract"], failed
+            passed = probe(b"Everything is Ok", 0)
+            assert passed["content_verified"] and passed["can_extract"], passed
+
+            def extract(path, dest, **kwargs):
+                assert path.name == "bundle.part01.rar"
+                assert path.with_name("bundle.part02.rar").is_file()
+                assert kwargs["passwords"] == ["api-fixture", "book-fixture"]
+                return {"ok": True}
+
+            with patch.object(archive_core, "inspect_numbered_group", return_value=locked), patch.object(
+                archive_core, "extract_archive", side_effect=extract
+            ):
+                report = archive_core.extract_numbered_group(
+                    parts, [1, 2], "bundle", case / "out", passwords=["api-fixture", "book-fixture"]
+                )
+            assert report["ok"] and all(path.is_file() for path in parts)
+            return "加密提示放行到首卷，缺卷和损坏不放行"
+
+        results.append(_check("改名分卷密码阻塞", test_encrypted_renamed_volume_probe))
 
         def test_password_book() -> str:
             book = root / "password_book.txt"

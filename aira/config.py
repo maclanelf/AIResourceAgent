@@ -38,7 +38,6 @@ class Settings(BaseSettings):
     recycle_extracted_sources: bool = True
     auto_clean_junk: bool = False
     password_book_path: Path = Path(r"D:\password.txt")
-    password_book_max_candidates: int = 100
     seven_zip_path: str = ""
 
     unpack_info_api_url: str = ""

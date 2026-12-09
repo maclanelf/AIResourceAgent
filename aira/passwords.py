@@ -101,19 +101,22 @@ def hints_from_text(text: str) -> list[str]:
     return hints
 
 
-def read_password_book(path: str | Path, max_candidates: int = 100) -> list[str]:
+def read_password_book(path: str | Path) -> list[str]:
     book = Path(path).expanduser()
     if not book.is_file():
         return []
     try:
         stat = book.stat()
-        cache_key = (str(book), stat.st_mtime_ns, stat.st_size, max_candidates)
+        cache_key = (str(book), stat.st_mtime_ns, stat.st_size, 0)
         if cache_key in _BOOK_CACHE:
             return list(_BOOK_CACHE[cache_key])
     except OSError:
         cache_key = None
 
-    text = decode_text_file(book, max_bytes=8 * 1024 * 1024)
+    try:
+        text = _decode_bytes(book.read_bytes())
+    except OSError:
+        return []
     passwords: list[str] = []
     for raw_line in text.splitlines():
         line = raw_line.strip().lstrip("\ufeff")
@@ -130,10 +133,6 @@ def read_password_book(path: str | Path, max_candidates: int = 100) -> list[str]
                 continue
             if variant not in passwords:
                 passwords.append(variant)
-            if len(passwords) >= max_candidates:
-                if cache_key is not None:
-                    _BOOK_CACHE[cache_key] = list(passwords)
-                return passwords
     if cache_key is not None:
         _BOOK_CACHE[cache_key] = list(passwords)
     return passwords
@@ -146,14 +145,12 @@ def password_book_info(settings: Settings) -> dict[str, Any]:
             "path": str(book),
             "exists": False,
             "candidate_count": 0,
-            "max_candidates": settings.password_book_max_candidates,
         }
-    passwords = read_password_book(book, settings.password_book_max_candidates)
+    passwords = read_password_book(book)
     return {
         "path": str(book),
         "exists": True,
         "candidate_count": len(passwords),
-        "max_candidates": settings.password_book_max_candidates,
     }
 
 
@@ -187,7 +184,9 @@ def hints_from_mapping(data: Any) -> list[str]:
     return hints[:20]
 
 
-def hints_from_archive_context(archive: str | Path, max_files: int = 8) -> tuple[list[str], list[str]]:
+def hints_from_archive_context(
+    archive: str | Path, max_files: int = 8, recursive: bool = False
+) -> tuple[list[str], list[str]]:
     archive_path = Path(archive).expanduser()
     hints: list[str] = []
     sources: list[str] = []
@@ -210,7 +209,14 @@ def hints_from_archive_context(archive: str | Path, max_files: int = 8) -> tuple
 
     text_files: list[Path] = []
     try:
-        siblings = list(parent.iterdir())
+        if recursive:
+            text_files_all = (
+                item for item in parent.rglob("*")
+                if item.is_file() and not any(part.startswith(".aira") for part in item.relative_to(parent).parts[:-1])
+            )
+        else:
+            text_files_all = iter(parent.iterdir())
+        siblings = list(text_files_all)
     except OSError:
         return hints, sources
 
@@ -239,7 +245,7 @@ def hints_from_archive_context(archive: str | Path, max_files: int = 8) -> tuple
         text = decode_text_file(item)
         if not text:
             continue
-        add(hints_from_text(text), item.name)
+        add(hints_from_text(text), item.relative_to(parent).as_posix())
 
     return hints[:20], sources
 
@@ -251,6 +257,7 @@ def build_password_candidates(
     extra_passwords: Iterable[str] | None = None,
     include_book: bool = True,
     include_hints: bool = True,
+    recursive_hints: bool = False,
 ) -> tuple[list[str], dict[str, int]]:
     candidates: list[str] = []
     sources = {"explicit": 0, "extra": 0, "hints": 0, "book": 0}
@@ -274,13 +281,13 @@ def build_password_candidates(
         add(item, "extra")
 
     if include_hints and archive_path is not None:
-        context_hints, _ = hints_from_archive_context(archive_path)
+        context_hints, _ = hints_from_archive_context(archive_path, recursive=recursive_hints)
         for item in context_hints:
             add(item, "hints")
 
     if include_book:
         for item in read_password_book(
-            settings.password_book_path, settings.password_book_max_candidates
+            settings.password_book_path
         ):
             add(item, "book")
 

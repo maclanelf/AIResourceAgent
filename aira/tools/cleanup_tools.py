@@ -21,7 +21,7 @@ def make_cleanup_tools(
         max_entries: int = 200,
     ) -> str:
         """扫描已完成解压的资源目录，列出可能属于杂乱信息的文件，供大模型判断。
-        返回候选文件（相对路径、大小、启发式信号、文本预览、所在目录统计）、
+        返回候选文件与目录（相对路径、大小、启发式信号、文本预览、所在目录统计）、
         受保护的压缩包清单、大文件清单与扩展名汇总；path 为空时扫描工作目录。
         自动清理模式下始终扫描触发目录。候选分数只是提示，不代表必须删除。"""
         try:
@@ -38,6 +38,7 @@ def make_cleanup_tools(
     @tool
     def cleanup_junk_files(
         paths: list[str],
+        directories: list[str] | None = None,
         reason: str = "",
         root: str = "",
     ) -> str:
@@ -54,7 +55,9 @@ def make_cleanup_tools(
                     {"ok": False, "error": f"一次最多清理 500 个文件，当前 {len(paths)} 个"}
                 )
             root_path = fixed_root or resolve_local(settings, root or ".")
-            return to_json(cleanup_core.cleanup_files(root_path, paths, reason=reason))
+            return to_json(
+                cleanup_core.cleanup_files(root_path, paths, directories=directories, reason=reason)
+            )
         except Exception as exc:
             return to_json(error_payload(exc, root=str(root)))
 

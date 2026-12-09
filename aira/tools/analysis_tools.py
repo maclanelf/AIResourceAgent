@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+from pathlib import Path
+
 from aira import sevenzip
 from aira.config import Settings
 from aira.info_api import compact_info
 from aira.info_api import query_unpack_info as query_info
 from aira.naming import analyze_directory
-from aira.passwords import password_book_info
+from aira.passwords import TEXT_SUFFIXES, decode_text_file, hints_from_text, password_book_info
 from aira.tools.common import error_payload, resolve_local, to_json
 from langchain_core.tools import tool
 
@@ -63,7 +65,36 @@ def _advice(analysis: dict) -> list[str]:
     return tips
 
 
-def make_analysis_tools(settings: Settings) -> list:
+def _layer_inventory(root: Path, limit: int = 500) -> dict:
+    entries = []
+    truncated = False
+    iterator = root.rglob("*")
+    for item in iterator:
+        if any(part.startswith(".aira") for part in item.relative_to(root).parts[:-1]):
+            continue
+        if item.is_dir():
+            entries.append({"path": item.relative_to(root).as_posix() + "/", "is_dir": True})
+        elif item.is_file():
+            try:
+                size = item.stat().st_size
+            except OSError:
+                size = 0
+            entry = {"path": item.relative_to(root).as_posix(), "is_dir": False, "size": size}
+            if item.suffix.lower() in TEXT_SUFFIXES and size <= 512 * 1024:
+                text = decode_text_file(item)
+                hints = hints_from_text(text)
+                if hints:
+                    entry["password_hints"] = hints
+                if any(token in item.name.lower() for token in ("readme", "说明", "密码", "解压", "教程")):
+                    entry["note_preview"] = " ".join(text.split())[:500]
+            entries.append(entry)
+        if len(entries) >= limit:
+            truncated = True
+            break
+    return {"entries": entries, "truncated": truncated}
+
+
+def make_analysis_tools(settings: Settings, locked_root: Path | None = None, resource_name: str = "") -> list:
     @tool
     def ensure_7z(install_if_missing: bool = True) -> str:
         """确认解压工具 7-Zip 是否可用。系统中不存在时，会从 7-zip.org 官方地址下载
@@ -89,12 +120,14 @@ def make_analysis_tools(settings: Settings) -> list:
         path 为空时分析工作目录；recursive 控制是否递归子目录。
         分析后只对确认的分卷组 primary 调用 extract_archive。"""
         try:
-            root = resolve_local(settings, path or ".")
+            root = resolve_local(settings, path or ".", locked_root)
             analysis = analyze_directory(root, recursive=recursive)
+            if root.is_dir():
+                analysis["layer_inventory"] = _layer_inventory(root)
             analysis["seven_zip"] = sevenzip.status(settings)
             analysis["password_book"] = password_book_info(settings)
             if settings.unpack_info_api_url.strip():
-                lookup_name = root.name if root.is_dir() else root.parent.name
+                lookup_name = resource_name or (root.name if root.is_dir() else root.parent.name)
                 info = query_info(settings, lookup_name)
                 analysis["info_api"] = compact_info(info)
             else:
@@ -112,7 +145,7 @@ def make_analysis_tools(settings: Settings) -> list:
         directory_name 留空时使用工作目录名；也接受目录完整路径（自动取最后一级目录名）。
         嵌套解压时可对每个内部目录分别调用本工具。"""
         try:
-            info = query_info(settings, directory_name)
+            info = query_info(settings, resource_name or directory_name)
             return to_json(compact_info(info))
         except Exception as exc:
             return to_json(error_payload(exc))

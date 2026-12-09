@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from aira.agents.runtime import summarize_worker_result
-from aira.agents.worker import build_unpack_agent, build_upload_agent
+from aira.agents.worker import build_cleanup_agent, build_unpack_agent, build_upload_agent
 from aira.config import Settings, get_settings
 from aira.llm import build_llm
 from aira.prompts import SUPERVISOR_PROMPT
@@ -22,6 +22,11 @@ def make_delegate_tools(settings: Settings, require_key: bool = True) -> list:
         if "upload" not in agents:
             agents["upload"] = build_upload_agent(settings, require_key=require_key)
         return agents["upload"]
+
+    def get_cleanup():
+        if "cleanup" not in agents:
+            agents["cleanup"] = build_cleanup_agent(settings, require_key=require_key)
+        return agents["cleanup"]
 
     @tool
     def delegate_to_unpack_agent(instruction: str) -> str:
@@ -47,7 +52,19 @@ def make_delegate_tools(settings: Settings, require_key: bool = True) -> list:
         )
         return summarize_worker_result(result)
 
-    return [delegate_to_unpack_agent, delegate_to_upload_agent]
+    @tool
+    def delegate_to_cleanup_agent(instruction: str) -> str:
+        """把资源目录清理任务委派给「资源清理专家」子 Agent。
+        instruction 必须包含已完成解压的本地资源目录路径及清理范围。
+        子 Agent 会先扫描候选杂乱文件，只清理明确无关的文件并汇报结果。"""
+        agent = get_cleanup()
+        result = agent.invoke(
+            {"messages": [("user", instruction)]},
+            config={"recursion_limit": 80},
+        )
+        return summarize_worker_result(result)
+
+    return [delegate_to_unpack_agent, delegate_to_upload_agent, delegate_to_cleanup_agent]
 
 
 def build_supervisor(settings: Settings | None = None, require_key: bool = True, checkpointer=None):

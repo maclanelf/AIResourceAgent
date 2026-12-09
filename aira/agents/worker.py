@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Callable
 
 from aira.config import Settings
@@ -15,9 +16,11 @@ def build_unpack_agent(
     settings: Settings,
     require_key: bool = True,
     progress: Callable[[str], None] | None = None,
+    locked_root: Path | None = None,
+    resource_name: str = "",
 ):
     llm = build_llm(settings, require_key=require_key)
-    tools = make_unpack_tools(settings, progress=progress)
+    tools = make_unpack_tools(settings, progress=progress, locked_root=locked_root, resource_name=resource_name)
     prompt = UNPACK_PROMPT.format(workdir=settings.workdir_path)
     return create_agent(llm, tools, system_prompt=prompt, name="unpack_agent")
 
