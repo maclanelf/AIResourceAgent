@@ -324,14 +324,14 @@ class ConfigTab(ttk.Frame):
             1,
             "解压成功后源压缩包移入回收站",
             "RECYCLE_EXTRACTED_SOURCES",
-            hint="默认开启；解压失败时不会移动源文件",
+            hint="参数保留，待自动处理流程接入后生效",
         )
         self._boolean(
             section,
             2,
             "自动清理杂乱资源",
             "AUTO_CLEAN_JUNK",
-            hint="所有压缩包解压完成后，由大模型分析并把推广、广告、无用小文件移入回收站",
+            hint="参数保留，待自动清理流程接入后生效",
         )
 
     def _on_exclude_wheel(self, event) -> str:

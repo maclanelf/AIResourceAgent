@@ -60,9 +60,7 @@ class ArchiveWatcher:
 
         self._pending: dict[str, float] = {}
         self._signatures: dict[str, tuple[int, int]] = {}
-        self._internal_moves: dict[Path, tuple[int, int]] = {}
         self._announced: set[str] = set()
-        self._active: set[Path] = set()
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self._observer: Observer | None = None
@@ -99,27 +97,10 @@ class ArchiveWatcher:
                 continue
         return False
 
-    def add_ignore_dir(self, path: str | Path) -> None:
-        try:
-            resolved = Path(path).expanduser().resolve()
-        except OSError:
-            resolved = Path(path)
-        with self._lock:
-            if resolved not in self.ignore_dirs:
-                self.ignore_dirs.append(resolved)
-
     def _is_temp(self, path: Path) -> bool:
         return path.name.lower() in IGNORE_NAMES or is_excluded_name(
             path.name, self.exclude_keywords
         )
-
-    def ignore_internal_move(self, path: Path, signature: tuple[int, int]) -> None:
-        path = path.absolute()
-        if self.directory not in path.parents:
-            return
-        with self._lock:
-            self._internal_moves[path] = signature
-            self._pending.pop(str(path), None)
 
     def touch(self, raw_path: str | Path) -> None:
         path = Path(raw_path).absolute()
@@ -128,15 +109,11 @@ class ArchiveWatcher:
         try:
             if not path.is_file():
                 return
-            stat = path.stat()
         except OSError:
             return
         key = str(path)
         announce = False
         with self._lock:
-            if self._internal_moves.get(path) == (stat.st_size, stat.st_mtime_ns):
-                return
-            self._internal_moves.pop(path, None)
             self._pending[key] = time.monotonic()
             if key not in self._announced:
                 self._announced.add(key)
@@ -147,23 +124,16 @@ class ArchiveWatcher:
     def forget(self, raw_path: str | Path) -> None:
         key = str(Path(raw_path).absolute())
         with self._lock:
-            self._internal_moves.pop(Path(key), None)
             self._pending.pop(key, None)
             self._signatures.pop(key, None)
             self._announced.discard(key)
 
-    def _schedule_directory(self, resource: Path) -> None:
-        self._emit("触发", f"提交资源目录任务: {resource}")
+    def _notify_ready(self, resource: Path) -> None:
         if self.on_ready is not None:
             try:
                 self.on_ready(resource)
             except Exception as exc:
-                self.release(resource)
-                self._emit("错误", f"任务入队失败: {exc}")
-
-    def release(self, primary: str | Path) -> None:
-        with self._lock:
-            self._active.discard(Path(primary))
+                self._emit("错误", f"目录检测回调失败: {exc}")
 
     def _process_pending(self) -> None:
         now_monotonic = time.monotonic()
@@ -192,16 +162,15 @@ class ArchiveWatcher:
                 resource = self.directory / Path(key).relative_to(self.directory).parts[0]
                 batches.setdefault(resource, []).append(key)
             for resource, keys in batches.items():
-                if resource in self._active or any(
+                if any(
                     now_monotonic - self._pending[key] < self.stable_seconds for key in keys
                 ):
                     continue
-                self._active.add(resource)
                 for key in keys:
                     self._pending.pop(key)
                 ready.append(resource)
         for resource in ready:
-            self._schedule_directory(resource)
+            self._notify_ready(resource)
 
     def _tick_loop(self) -> None:
         while not self._stop.wait(0.4):
@@ -233,9 +202,6 @@ class ArchiveWatcher:
             for key, stat in scanned:
                 if key in self._pending:
                     continue  # Keep the stability window for a live file event.
-                resource = self.directory / Path(key).relative_to(self.directory).parts[0]
-                if resource in self._active:
-                    continue
                 self._signatures[key] = (stat.st_size, stat.st_mtime_ns)
                 self._announced.add(key)
                 if now_wall - stat.st_mtime >= self.stable_seconds:
@@ -244,9 +210,9 @@ class ArchiveWatcher:
                     self._pending[key] = time.monotonic()
                     waiting += 1
                 queued += 1
-        self._emit("扫描", f"扫描完成：新增待处理 {queued} 个，跳过 {skipped} 个文件。")
+        self._emit("扫描", f"扫描完成：新增待检测 {queued} 个，跳过 {skipped} 个文件。")
         if waiting:
-            self._emit("等待", f"{waiting} 个文件近期有写入，等待至少 {self.stable_seconds:g} 秒稳定后提交目录任务。")
+            self._emit("等待", f"{waiting} 个文件近期有写入，等待至少 {self.stable_seconds:g} 秒确认目录稳定。")
 
     def start(self) -> None:
         if self.running:

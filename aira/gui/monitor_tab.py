@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import math
 import queue
 import threading
 import tkinter as tk
@@ -10,19 +9,12 @@ from tkinter import messagebox, ttk
 from typing import Callable
 
 from aira.config import get_settings
-from aira.gui.runner import UnpackJobRunner
 from aira.gui.watcher import ArchiveWatcher
 
 LOG_TAGS = {
     "信息": "#cbd5e1",
     "发现": "#93c5fd",
     "等待": "#fbbf24",
-    "触发": "#c084fc",
-    "任务": "#e5e7eb",
-    "工具": "#5eead4",
-    "进度": "#38bdf8",
-    "完成": "#86efac",
-    "清理": "#f9a8d4",
     "错误": "#fca5a5",
     "开始": "#86efac",
     "停止": "#94a3b8",
@@ -30,37 +22,18 @@ LOG_TAGS = {
 }
 
 
-def _blend_color(start: str, end: str, ratio: float) -> str:
-    ratio = max(0.0, min(1.0, ratio))
-    start_rgb = [int(start[index : index + 2], 16) for index in (1, 3, 5)]
-    end_rgb = [int(end[index : index + 2], 16) for index in (1, 3, 5)]
-    values = [
-        round(first + (second - first) * ratio)
-        for first, second in zip(start_rgb, end_rgb)
-    ]
-    return "#" + "".join(f"{value:02x}" for value in values)
-
-
 class MonitorTab(ttk.Frame):
-    def __init__(self, master, app) -> None:
+    def __init__(self, master) -> None:
         super().__init__(master, padding=14)
-        self.app = app
         self.watchers: list[ArchiveWatcher] = []
-        self.runner: UnpackJobRunner | None = None
         self.running = False
-        self.triggered = 0
-        self.succeeded = 0
-        self.failed = 0
-        self.active_jobs = 0
-        self._pulse_after_id: str | None = None
-        self._pulse_phase = 0.0
+        self.detected = 0
         self._ui_queue: queue.Queue[Callable[[], None]] = queue.Queue()
         self.status_var = tk.StringVar(value="已停止")
-        self.stats_var = tk.StringVar(value="已触发 0 · 成功 0 · 失败 0")
-        self._output_ignores: set[Path] = set()
+        self.stats_var = tk.StringVar(value="已检测 0")
         self._build()
         self.after(100, self._drain_ui)
-        self.log("信息", "就绪。请先在“配置”页设置模型与目录，然后点击“开始监控”。")
+        self.log("信息", "分析待接入。配置监控目录后，可启动监控或扫描现有文件。")
 
     def _build(self) -> None:
         header = ttk.Frame(self)
@@ -85,7 +58,7 @@ class MonitorTab(ttk.Frame):
         )
         ttk.Label(
             toolbar,
-            text="按一级子目录处理；已有文件可点“立即扫描”补处理",
+            text="按一级子目录检测；暂不自动处理文件",
             foreground="#94a3b8",
         ).pack(side="left", padx=(16, 0))
         ttk.Label(toolbar, textvariable=self.stats_var, foreground="#64748b").pack(
@@ -207,55 +180,11 @@ class MonitorTab(ttk.Frame):
         except tk.TclError:
             pass
 
-    def _cancel_pulse(self) -> None:
-        if self._pulse_after_id is None:
-            return
-        try:
-            self.after_cancel(self._pulse_after_id)
-        except tk.TclError:
-            pass
-        self._pulse_after_id = None
-
     def _sync_indicator(self) -> None:
-        try:
-            if not self.winfo_exists():
-                return
-        except tk.TclError:
-            return
-        if not self.running:
-            self._cancel_pulse()
-            self._set_indicator_dot("#ef4444", 3.6)
-            return
-        if self.active_jobs > 0:
-            if self._pulse_after_id is None:
-                self._pulse_phase = 0.0
-                self._pulse()
-            return
-        self._cancel_pulse()
-        self._set_indicator_dot("#22c55e", 3.6)
-
-    def _pulse(self) -> None:
-        self._pulse_after_id = None
-        if not self.running or self.active_jobs <= 0:
-            self._sync_indicator()
-            return
-        self._pulse_phase += 0.3
-        ratio = (math.sin(self._pulse_phase) + 1.0) / 2.0
-        self._set_indicator_dot(
-            _blend_color("#15803d", "#4ade80", ratio),
-            2.4 + ratio * 2.6,
-        )
-        self._pulse_after_id = self.after(70, self._pulse)
-
-    def destroy(self) -> None:
-        self._cancel_pulse()
-        super().destroy()
+        self._set_indicator_dot("#22c55e" if self.running else "#ef4444", 3.6)
 
     def _update_stats(self) -> None:
-        active = f" · 处理中 {self.active_jobs}" if self.active_jobs else ""
-        self.stats_var.set(
-            f"已触发 {self.triggered} · 成功 {self.succeeded} · 失败 {self.failed}{active}"
-        )
+        self.stats_var.set(f"已检测 {self.detected}")
 
     def toggle_monitoring(self) -> None:
         if self.running:
@@ -272,73 +201,30 @@ class MonitorTab(ttk.Frame):
                     stable_seconds=settings.watch_stable_seconds,
                     on_ready=self._archive_ready,
                     on_event=self.log,
-                    ignore_dirs=[
-                        settings.workdir_path / ".aira",
-                        *self._output_ignores,
-                    ],
+                    ignore_dirs=[settings.workdir_path / ".aira"],
                     exclude_keywords=settings.watch_exclude_list,
                     recursive=True,
                 )
             )
         return watchers
 
-    def _register_output_dir(self, path: Path) -> None:
-        try:
-            resolved = path.resolve()
-        except OSError:
-            resolved = path
-        self._output_ignores.add(resolved)
-        for watcher in self.watchers:
-            watcher.add_ignore_dir(resolved)
-
-    def _ignore_internal_move(self, path: Path, signature: tuple[int, int]) -> None:
-        for watcher in self.watchers:
-            watcher.ignore_internal_move(path, signature)
-
     def start_monitoring(self, auto: bool = False) -> None:
         if self.running:
             return
         settings = get_settings()
-        if not settings.openai_api_key.strip():
-            self.log("错误", "未配置 OPENAI_API_KEY，无法调用解压 Agent。")
-            if auto:
-                return
-            messagebox.showwarning(
-                "未配置大模型",
-                "请先在“配置”页填写 OPENAI_API_KEY 与模型名称。",
-            )
-            self.app.select_config_tab()
-            return
         try:
-            settings.ensure_workdir()
             directories = settings.ensure_watch_dirs()
-            watchers = self._make_watchers(settings)
-            started: list[ArchiveWatcher] = []
-            try:
-                for watcher in watchers:
-                    watcher.start()
-                    started.append(watcher)
-            except Exception:
-                for watcher in started:
-                    watcher.stop()
-                raise
-            self.watchers = started
-            self.runner = UnpackJobRunner(
-                log=self.log,
-                on_done=self._job_done,
-                on_output_dir=self._register_output_dir,
-                on_job_start=self._job_started,
-                on_internal_move=self._ignore_internal_move,
-            )
+            self.watchers = self._make_watchers(settings)
+            for watcher in self.watchers:
+                watcher.start()
         except Exception as exc:
+            self.stop_monitoring(show_log=False)
             self.log("错误", f"启动监控失败: {type(exc).__name__}: {exc}")
             if not auto:
                 messagebox.showerror("启动失败", str(exc))
             return
 
-        self.triggered = 0
-        self.succeeded = 0
-        self.failed = 0
+        self.detected = 0
         self._update_stats()
         self._set_running_ui(True)
         self.log(
@@ -348,17 +234,13 @@ class MonitorTab(ttk.Frame):
         threading.Thread(target=self._scan_existing_safe, daemon=True).start()
 
     def stop_monitoring(self, show_log: bool = True) -> None:
-        runner = self.runner
-        self.runner = None
         watchers = self.watchers
         self.watchers = []
         for watcher in watchers:
             watcher.stop()
-        if runner is not None:
-            runner.stop()
         self._set_running_ui(False)
         if show_log:
-            self.log("停止", "监控已停止；正在执行的任务会完成当前步骤。")
+            self.log("停止", "监控已停止。")
 
     def _restart_watchers(self) -> None:
         if not self.running:
@@ -369,10 +251,9 @@ class MonitorTab(ttk.Frame):
                 watcher.stop()
             self.watchers = []
             settings.ensure_watch_dirs()
-            watchers = self._make_watchers(settings)
-            for watcher in watchers:
+            self.watchers = self._make_watchers(settings)
+            for watcher in self.watchers:
                 watcher.start()
-            self.watchers = watchers
             self.log("信息", "配置已更新，事件监控已重启。")
         except Exception as exc:
             self.log("错误", f"重启监控失败: {exc}")
@@ -382,45 +263,12 @@ class MonitorTab(ttk.Frame):
         self._restart_watchers()
 
     def _archive_ready(self, primary: Path) -> None:
-        runner = self.runner
-        if runner is None or not runner.submit(primary):
-            raise RuntimeError("解压任务队列未启动或已停止")
-
         def mark() -> None:
-            self.triggered += 1
+            self.detected += 1
             self._update_stats()
 
         self._post(mark)
-
-    def _job_started(self, primary: Path) -> None:
-        def mark() -> None:
-            self.active_jobs += 1
-            self._sync_indicator()
-            self._update_stats()
-
-        self._post(mark)
-
-    def _job_done(self, primary: Path, success: bool, summary: str) -> None:
-        for watcher in self.watchers:
-            watcher.release(primary)
-
-        def mark() -> None:
-            if success:
-                self.succeeded += 1
-            else:
-                self.failed += 1
-            self.active_jobs = max(0, self.active_jobs - 1)
-            self._sync_indicator()
-            self._update_stats()
-
-        self._post(mark)
-        if success:
-            self.log("完成", f"{primary.name} 处理结束。")
-        else:
-            self.log(
-                "错误",
-                f"{primary.name} 处理失败: {summary[:2000]}（修复问题后可点击“立即扫描”重试）",
-            )
+        self.log("信息", f"检测到稳定资源目录: {primary}（分析待接入，未处理）")
 
     def scan_existing(self) -> None:
         if not self.running or not self.watchers:
@@ -439,5 +287,3 @@ class MonitorTab(ttk.Frame):
 
     def shutdown(self) -> None:
         self.stop_monitoring(show_log=False)
-        if self._pulse_after_id is not None:
-            self._cancel_pulse()

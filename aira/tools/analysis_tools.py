@@ -52,7 +52,7 @@ def _advice(analysis: dict) -> list[str]:
     info = analysis.get("info_api") or {}
     api_hints = info.get("password_hints") or []
     if hints or api_hints:
-        tips.append("存在密码线索（名称/说明/信息接口）：优先使用信息接口返回的密码，其次说明文本中的密码。")
+        tips.append("存在密码线索（名称/TXT 或 DOCX 正文/信息接口）：优先使用信息接口返回的密码，其次说明文件正文中的密码。")
     else:
         tips.append("没有显式密码线索：extract_archive 会自动尝试接口、名称/说明线索和密码本。")
 
@@ -60,7 +60,7 @@ def _advice(analysis: dict) -> list[str]:
         tips.append("目录含多个压缩包：逐个解压，每个包可传入不同 password。")
 
     if analysis.get("text_notes"):
-        tips.append("目录中存在说明文本，可结合 text_notes 理解解压顺序、密码或分卷要求。")
+        tips.append("目录中存在说明文件，可结合 text_notes 理解 TXT/DOCX 正文中的解压顺序、密码或分卷要求。")
 
     return tips
 
@@ -94,7 +94,7 @@ def _layer_inventory(root: Path, limit: int = 500) -> dict:
     return {"entries": entries, "truncated": truncated}
 
 
-def make_analysis_tools(settings: Settings, locked_root: Path | None = None, resource_name: str = "") -> list:
+def make_analysis_tools(settings: Settings) -> list:
     @tool
     def ensure_7z(install_if_missing: bool = True) -> str:
         """确认解压工具 7-Zip 是否可用。系统中不存在时，会从 7-zip.org 官方地址下载
@@ -113,21 +113,21 @@ def make_analysis_tools(settings: Settings, locked_root: Path | None = None, res
         返回：
         - groups: 压缩包分组，含 primary 入口文件、实际 format、renamed、分卷完整性、parts、密码线索；
         - possible_part_sets: 按 .partNN 名称聚合的待判断候选，不能据此直接按分卷解压；
-        - text_notes/password_hints: 说明文本与密码线索；
+        - text_notes/password_hints: TXT/DOCX 说明正文与密码线索；
         - seven_zip/password_book: 工具与密码本状态；
         - info_api: 按目录名查询到的解压密码/说明信息（若配置了接口）；
         - advice: 建议的处理顺序。
         path 为空时分析工作目录；recursive 控制是否递归子目录。
         分析后只对确认的分卷组 primary 调用 extract_archive。"""
         try:
-            root = resolve_local(settings, path or ".", locked_root)
+            root = resolve_local(settings, path or ".")
             analysis = analyze_directory(root, recursive=recursive)
             if root.is_dir():
                 analysis["layer_inventory"] = _layer_inventory(root)
             analysis["seven_zip"] = sevenzip.status(settings)
             analysis["password_book"] = password_book_info(settings)
             if settings.unpack_info_api_url.strip():
-                lookup_name = resource_name or (root.name if root.is_dir() else root.parent.name)
+                lookup_name = root.name if root.is_dir() else root.parent.name
                 info = query_info(settings, lookup_name)
                 analysis["info_api"] = compact_info(info)
             else:
@@ -145,7 +145,7 @@ def make_analysis_tools(settings: Settings, locked_root: Path | None = None, res
         directory_name 留空时使用工作目录名；也接受目录完整路径（自动取最后一级目录名）。
         嵌套解压时可对每个内部目录分别调用本工具。"""
         try:
-            info = query_info(settings, resource_name or directory_name)
+            info = query_info(settings, directory_name)
             return to_json(compact_info(info))
         except Exception as exc:
             return to_json(error_payload(exc))

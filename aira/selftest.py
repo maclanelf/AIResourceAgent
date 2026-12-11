@@ -21,7 +21,6 @@ from aira.formats import probe_archive_format
 from aira.naming import analyze_directory, resolve_volume_entry
 from aira.sevenzip import ensure_7z, resolve_7z
 from aira.tools.archive_tools import make_unpack_tools
-from aira.tools.common import resolve_local
 from aira.webdav import WebDAVClient
 
 
@@ -93,30 +92,6 @@ def run_selftest() -> int:
             unpack_info_api_url="",
         )
         settings.ensure_workdir()
-
-        def test_locked_root_path_resolution() -> str:
-            batch = root / "locked_batch"
-            (batch / "_vol-62ccc").mkdir(parents=True)
-            archive = batch / "_vol-62ccc" / "62ccc.7z.001"
-            archive.touch()
-            resolved = resolve_local(settings, str(archive), batch)
-            assert resolved == archive.resolve(), resolved
-
-            outside = root / "outside.7z"
-            outside.touch()
-            try:
-                resolve_local(settings, str(outside), batch)
-            except ValueError as exc:
-                assert "路径超出当前资源批次" in str(exc), exc
-            else:
-                raise AssertionError("批次外路径未被拒绝")
-
-            case_variant = str(archive).swapcase()
-            if os.name == "nt":
-                assert resolve_local(settings, case_variant, batch) == archive.resolve()
-            return "批次内路径通过，批次外路径拒绝，Windows 大小写路径兼容"
-
-        results.append(_check("锁定批次路径校验", test_locked_root_path_resolution))
 
         def test_extract() -> str:
             sample = root / "sample"
@@ -249,6 +224,52 @@ def run_selftest() -> int:
 
         results.append(_check("分卷分析与解压", test_split_volume))
 
+        def test_annotated_split_7z_probe() -> str:
+            case = root / "annotated_split_7z_case"
+            case.mkdir()
+            parts = [
+                case / "2.7z.001删除中文",
+                case / "2.7z.002",
+                case / "2.7z.003",
+            ]
+            for index, path in enumerate(parts):
+                path.write_bytes(b"7z\xbc\xaf\x27\x1cfixture" if index == 0 else b"continuation")
+
+            def run(command, **kwargs):
+                assert Path(command[-1]).name == "2.7z.001"
+                assert Path(command[-1]).with_name("2.7z.002").is_file()
+                assert Path(command[-1]).with_name("2.7z.003").is_file()
+                if command[1] == "l":
+                    return subprocess.CompletedProcess(command, 0, b"Type = 7z\r\nVolumes = 3\r\n")
+                return subprocess.CompletedProcess(command, 0, b"Everything is Ok")
+
+            from aira.naming import numbered_name_group
+
+            group = numbered_name_group(parts[0])
+            assert group is not None
+            assert [Path(path) for path in group["parts"]] == [path.resolve() for path in parts], group
+            with patch.object(archive_core, "resolve_7z", return_value="7z"), patch.object(
+                archive_core.subprocess, "run", side_effect=run
+            ):
+                report = archive_core.inspect_numbered_group(group["parts"], group["numbers"], group["base"])
+            assert report["can_extract"], report
+
+            def extract_group(paths, numbers, base, dest, **kwargs):
+                assert [Path(item).name for item in paths] == [path.name for path in parts]
+                assert numbers == [1, 2, 3] and base == "2"
+                assert Path(dest).name == "2"
+                return {"ok": True}
+
+            with patch.object(archive_core, "resolve_7z", return_value="7z"), patch.object(
+                archive_core, "inspect_numbered_group",
+                return_value={"can_extract": True, "format": "7z", "reason": "通过"},
+            ), patch.object(archive_core, "extract_numbered_group", side_effect=extract_group) as extract:
+                report = archive_core.extract_archive(parts[0], passwords=["candidate"])
+            assert report["ok"] and extract.called
+            return "尾注首卷经联合验证后自动路由到分卷解压"
+
+        results.append(_check("尾注 7z 分卷验证", test_annotated_split_7z_probe))
+
         def test_apk_part_candidate() -> str:
             case = root / "apk_split_case"
             case.mkdir()
@@ -300,6 +321,40 @@ def run_selftest() -> int:
             passed = probe(b"Everything is Ok", 0)
             assert passed["content_verified"] and passed["can_extract"], passed
 
+            password_case = root / "probe_password_case"
+            password_case.mkdir()
+            password_parts = [password_case / f"bundle.7z.{number:03d}" for number in (1, 2)]
+            for path in password_parts:
+                path.write_bytes(b"7z\xbc\xaf\x27\x1cfixture" if path == password_parts[0] else b"fixture")
+            from aira.naming import numbered_name_group
+
+            group = numbered_name_group(password_parts[0])
+            assert group and group["base"] == "bundle", group
+            commands = []
+
+            def password_run(command, **kwargs):
+                commands.append(command)
+                if command[1] == "l":
+                    if "-pfixture-pass" in command:
+                        return subprocess.CompletedProcess(command, 0, b"Type = 7z\r\nVolumes = 2\r\n")
+                    return subprocess.CompletedProcess(command, 2, b"Enter password")
+                if "-pfixture-pass" in command:
+                    return subprocess.CompletedProcess(command, 0, b"Everything is Ok")
+                return subprocess.CompletedProcess(command, 2, b"Enter password")
+
+            with patch.object(archive_core, "resolve_7z", return_value="7z"), patch.object(
+                archive_core.subprocess, "run", side_effect=password_run
+            ):
+                checked = archive_core.inspect_numbered_group(
+                    group["parts"], group["numbers"], group["base"], passwords=["fixture-pass"]
+                )
+                rejected = archive_core.inspect_numbered_group(
+                    group["parts"], group["numbers"], group["base"], passwords=["wrong-fixture"]
+                )
+            assert checked["content_verified"] and checked["can_extract"], checked
+            assert rejected["password_required"] and not rejected["can_extract"], rejected
+            assert any("-pfixture-pass" in command for command in commands), commands
+
             def extract(path, dest, **kwargs):
                 assert path.name == "bundle.part01.rar"
                 assert path.with_name("bundle.part02.rar").is_file()
@@ -316,6 +371,38 @@ def run_selftest() -> int:
             return "加密提示放行到首卷，缺卷和损坏不放行"
 
         results.append(_check("改名分卷密码阻塞", test_encrypted_renamed_volume_probe))
+
+        def test_monitor_detection_only() -> str:
+            from types import SimpleNamespace
+
+            from aira.gui.monitor_tab import MonitorTab
+            from aira.gui.watcher import ArchiveWatcher
+
+            watch_dir = root / "monitor_case"
+            resource = watch_dir / "resource"
+            resource.mkdir(parents=True)
+            source = resource / "sample.zip"
+            source.write_bytes(b"fixture")
+            logs = []
+            tab = SimpleNamespace(
+                detected=0,
+                _post=lambda callback: callback(), _update_stats=lambda: None,
+                log=lambda level, text: logs.append((level, text)),
+            )
+            watcher = ArchiveWatcher(
+                directory=watch_dir,
+                on_ready=lambda path: MonitorTab._archive_ready(tab, path),
+            )
+            for count in (1, 2):
+                with patch("aira.gui.watcher.time.time", return_value=source.stat().st_mtime + 60):
+                    watcher.scan_existing()
+                    watcher._process_pending()
+                assert tab.detected == count
+            assert len(logs) == 2 and list(resource.iterdir()) == [source]
+            assert source.read_bytes() == b"fixture"
+            return "同一目录可重复检测，源文件未改动"
+
+        results.append(_check("监控仅检测目录", test_monitor_detection_only))
 
         def test_password_book() -> str:
             book = root / "password_book.txt"

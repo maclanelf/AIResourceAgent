@@ -19,6 +19,7 @@ from aira.formats import (
     format_info,
     is_archive_name,
     is_volume_name,
+    match_volume,
     probe_archive_format,
     suggest_dest_name,
     volume_format,
@@ -38,18 +39,6 @@ class UnsupportedArchiveError(ArchiveError):
 
 class ArchivePasswordError(ArchiveError):
     pass
-
-
-_ACTIVE_PROCESSES: set[subprocess.Popen] = set()
-_ACTIVE_PROCESSES_LOCK = threading.Lock()
-
-
-def terminate_active_processes() -> None:
-    with _ACTIVE_PROCESSES_LOCK:
-        processes = list(_ACTIVE_PROCESSES)
-    for process in processes:
-        if process.poll() is None:
-            process.terminate()
 
 
 def find_7z(explicit: str = "") -> str | None:
@@ -198,8 +187,6 @@ def _seven_zip_extract(
                 stderr=subprocess.STDOUT,
                 **hidden_process_options(),
             )
-            with _ACTIVE_PROCESSES_LOCK:
-                _ACTIVE_PROCESSES.add(proc)
 
             def reader() -> None:
                 nonlocal last_percent
@@ -259,8 +246,6 @@ def _seven_zip_extract(
                 continue
             finally:
                 reader_thread.join(timeout=5)
-                with _ACTIVE_PROCESSES_LOCK:
-                    _ACTIVE_PROCESSES.discard(proc)
             output = _decode_output(b"".join(output_parts)).strip()
             if returncode in (0, 1):
                 _merge_tree(tmp_root, dest)
@@ -544,6 +529,33 @@ def extract_archive(
 
     # Renamed RAR sets such as *.part01.apk are not standard RAR volume
     # names. Confirm the complete sibling set with 7-Zip before normalizing.
+    from aira.naming import annotated_7z_group, numbered_name_group
+
+    annotated_group = numbered_name_group(requested)
+    if resolve_volume and annotated_group is not None and annotated_7z_group(
+        [Path(item) for item in annotated_group["parts"]]
+    ) is not None:
+        numbers = annotated_group["numbers"]
+        if numbers == list(range(1, len(numbers) + 1)):
+            seven_for_probe = resolve_7z(seven_zip_path)
+            if not seven_for_probe:
+                raise UnsupportedArchiveError("尾注式 7z 分卷需要 7-Zip 联合验证与规范化解压")
+            probe = inspect_numbered_group(
+                annotated_group["parts"], numbers, annotated_group["base"],
+                seven_for_probe, passwords=passwords,
+            )
+            if probe.get("can_extract") and probe.get("format") == "7z":
+                return extract_numbered_group(
+                    annotated_group["parts"], numbers, annotated_group["base"],
+                    dest or src.parent / annotated_group["base"],
+                    passwords=passwords, seven_zip_path=seven_for_probe,
+                    progress=progress, password_provider=password_provider,
+                    recurse=recurse, max_depth=max_depth, max_files=max_files,
+                )
+            raise ArchiveError(
+                f"尾注式 7z 分卷无法进入解压: {probe.get('reason', '联合验证失败')}"
+            )
+
     numbered = re.match(r"^(?P<base>.+)\.part(?P<num>\d+)\.(?P<ext>[^.]+)$", requested.name, re.I)
     if resolve_volume and numbered and not resolved_volume and not requested.name.lower().endswith(".rar"):
         from aira.naming import numbered_name_group
@@ -554,7 +566,7 @@ def extract_archive(
             numbers = group["numbers"]
             if numbers == list(range(1, len(numbers) + 1)):
                 probe = inspect_numbered_group(
-                    group["parts"], numbers, group["base"], seven_for_probe
+                    group["parts"], numbers, group["base"], seven_for_probe, passwords=passwords,
                 )
                 if probe.get("can_extract") and probe.get("format") in {"rar", "rar4", "rar5"}:
                     return extract_numbered_group(
@@ -850,6 +862,7 @@ def inspect_numbered_group(
     numbers: list[int],
     base: str,
     seven_zip_path: str = "",
+    passwords: list[str] | None = None,
 ) -> dict[str, Any]:
     """Probe a filename candidate with 7-Zip and test a format-normalized view."""
     entries = [Path(path).expanduser().resolve() for path in paths]
@@ -866,6 +879,13 @@ def inspect_numbered_group(
     split_stream = annotated is not None and dict(zip(map(str, entries), numbers)) == dict(
         zip(annotated["parts"], annotated["numbers"])
     )
+    if not split_stream:
+        split_stream = all(
+            (volume := match_volume(item.name)) is not None
+            and volume["kind"] == "split_7z" and volume["num"] == number
+            and volume["base"].casefold() == base.casefold()
+            for item, number in zip(entries, numbers)
+        ) and format_info(entries[numbers.index(min(numbers))])["sniffed_format"] == "7z"
     with tempfile.TemporaryDirectory(prefix="aira-volume-probe-") as tmp:
         tmp_root = Path(tmp)
         # Continuation volumes of a split 7z stream do not have their own archive header.
@@ -916,35 +936,48 @@ def inspect_numbered_group(
             normalized.append((number, item, target))
 
         primary = normalized[0][2]
-        listing = subprocess.run(
-            [seven, "l", "-slt", str(primary)], stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=120,
-            check=False, **hidden_process_options(),
-        )
-        counts = re.findall(r"^Volumes = (\d+)\s*$", _decode_output(listing.stdout), re.M)
-        tested = subprocess.run(
-            [seven, "t", str(primary)], stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=600,
-            check=False, **hidden_process_options(),
-        )
-        test_output = _decode_output(tested.stdout)
+        def run_probe(action, password, timeout):
+            options = ["-slt"] if action == "l" else []
+            if password:
+                options.append(f"-p{password}")
+            try:
+                result = subprocess.run(
+                    [seven, action, *options, str(primary)], stdin=subprocess.DEVNULL,
+                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=timeout,
+                    check=False, **hidden_process_options(),
+                )
+            except subprocess.TimeoutExpired:
+                raise ArchiveError(f"7-Zip 分卷检查超时: {primary.name}") from None
+            output = _decode_output(result.stdout)
+            return result.returncode, output
+
+        for password in dict.fromkeys([None, *(passwords or [])]):
+            _, list_output = run_probe("l", password, 120)
+            test_exit_code, test_output = run_probe("t", password, 600)
+            if test_exit_code == 0:
+                break
+            if not any(marker in (list_output + test_output).casefold() for marker in (
+                "password", "encrypted", "密码", "口令",
+            )):
+                break
+        counts = re.findall(r"^Volumes = (\d+)\s*$", list_output, re.M)
         listed_count = int(counts[0]) if counts else None
         present = set(numbers)
         expected = set(range(1, max(len(entries), listed_count or 0) + 1))
         missing_numbers = sorted(expected - present)
-        diagnostics = (_decode_output(listing.stdout) + "\n" + test_output).casefold()
+        diagnostics = (list_output + "\n" + test_output).casefold()
         structural_error = any(marker in diagnostics for marker in (
             "missing volume", "cannot open volume", "can not open volume", "start from first volume",
             "unexpected end", "crc failed :", "is not archive", "缺少分卷", "意外结束",
         ))
-        password_required = tested.returncode in (2, 255) and not structural_error and any(
+        password_required = test_exit_code in (2, 255) and not structural_error and any(
             marker in test_output.casefold() for marker in (
                 "enter password", "password is required", "wrong password", "password is incorrect",
                 "密码错误", "输入密码", "需要密码",
             )
         )
         header_matches = False
-        if split_stream and listed_count is None and password_required:
+        if split_stream and listed_count is None and (password_required or test_exit_code == 0):
             # Header encryption can hide the volume count. Check the CRC-protected stream length.
             with primary.open("rb") as reader:
                 header = reader.read(32)
@@ -955,14 +988,16 @@ def inspect_numbered_group(
                 == sum(item.stat().st_size for _, item, _ in normalized)
             )
         confirmed = (listed_count == len(entries) or header_matches) and present == expected and not structural_error
-        content_verified = confirmed and tested.returncode == 0
-        can_extract = confirmed and (content_verified or password_required)
+        content_verified = confirmed and test_exit_code == 0
+        can_extract = confirmed and (content_verified or (password_required and not passwords))
         if missing_numbers or structural_error:
             reason = f"分卷缺失或存在结构错误；缺少编号: {missing_numbers}"
         elif not confirmed:
             reason = f"分卷结构未确认：7-Zip 报告 {listed_count} 卷，当前候选 {len(entries)} 个"
         elif content_verified:
             reason = "分卷结构和内容测试均通过"
+        elif password_required and passwords:
+            reason = "分卷结构已确认，但候选密码均未通过内容测试"
         elif password_required:
             reason = "分卷结构已确认，内容需密码验证；可从首卷尝试候选密码"
         else:
@@ -983,8 +1018,8 @@ def inspect_numbered_group(
             "parts": [str(item) for _, item, _ in normalized],
             "normalized_primary_name": primary.name,
             "normalized_part_names": [target.name for _, _, target in normalized],
-            "test_exit_code": tested.returncode,
-            "test_output": test_output[-1200:],
+            "test_exit_code": test_exit_code,
+            "test_output": "" if password else test_output[-1200:],
             "reports": reports,
             "reason": reason,
         }
@@ -1000,7 +1035,7 @@ def extract_numbered_group(
     max_files: int = 500,
 ) -> dict[str, Any]:
     entries = [Path(path).expanduser().resolve() for path in paths]
-    probe = inspect_numbered_group(entries, numbers, base, seven_zip_path)
+    probe = inspect_numbered_group(entries, numbers, base, seven_zip_path, passwords=passwords)
     if not probe.get("can_extract"):
         raise ArchiveError(f"候选组无法进入解压: {probe.get('reason', '未知原因')}")
     fmt = str(probe["format"]).casefold()

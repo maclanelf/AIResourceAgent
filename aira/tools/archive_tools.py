@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 from pathlib import Path
 from typing import Callable
 
@@ -22,7 +21,7 @@ from aira.tools.common import (
 from langchain_core.tools import tool
 
 
-def _api_password_hints(settings: Settings, archive_path, resource_name: str = "") -> list[str]:
+def _api_password_hints(settings: Settings, archive_path) -> list[str]:
     if not settings.unpack_info_api_url.strip() or not settings.unpack_info_api_auto:
         return []
     archive_path = Path(archive_path)
@@ -41,7 +40,7 @@ def _api_password_hints(settings: Settings, archive_path, resource_name: str = "
     if workdir_name not in names:
         names.append(workdir_name)
     hints: list[str] = []
-    for name in ([resource_name] if resource_name else names):
+    for name in names:
         try:
             info = query_info(settings, name)
         except Exception:
@@ -53,8 +52,8 @@ def _api_password_hints(settings: Settings, archive_path, resource_name: str = "
     return hints
 
 
-def _password_candidates(settings: Settings, archive_path, explicit: str = "", resource_name: str = ""):
-    api_passwords = _api_password_hints(settings, archive_path, resource_name)
+def _password_candidates(settings: Settings, archive_path, explicit: str = ""):
+    api_passwords = _api_password_hints(settings, archive_path)
     candidates, sources = build_password_candidates(
         settings,
         explicit_password=None,
@@ -72,69 +71,15 @@ def _password_candidates(settings: Settings, archive_path, explicit: str = "", r
 def make_archive_tools(
     settings: Settings,
     progress: Callable[[str], None] | None = None,
-    locked_root: Path | None = None,
-    resource_name: str = "",
 ) -> list:
     def local(path: str) -> Path:
-        return resolve_local(settings, path, locked_root)
+        return resolve_local(settings, path)
 
-    def output(path: str, default: Path) -> Path | None:
-        if locked_root is None:
-            return local(path) if path.strip() else None
-        target = local(path if path.strip() else str(default))
-        if target == locked_root:
-            raise ValueError("请在批次目录内指定全新的解压子目录")
-        target.mkdir(parents=True, exist_ok=False)
-        return target
+    def candidates_for(path: Path, explicit: str = "") -> tuple[list[str], dict]:
+        return _password_candidates(settings, path, explicit)
 
-    def clear_batch_archives(sources: list[Path]) -> list[str]:
-        batch_root = locked_root.resolve()
-        resolved = list(dict.fromkeys(path.resolve() for path in sources))
-        for source in resolved:
-            source.relative_to(batch_root)
-            if not source.is_file() or source.is_symlink():
-                raise ValueError(f"批次归档文件不存在或不安全: {source}")
-        originals: list[Path] = []
-        mapping_path = batch_root / ".aira-file-map.json"
-        if settings.recycle_extracted_sources and mapping_path.is_file():
-            mapping = json.loads(mapping_path.read_text(encoding="utf-8"))
-            resource_root = batch_root.parent.resolve()
-            for source in resolved:
-                original = mapping.get(source.relative_to(batch_root).as_posix())
-                if not original:
-                    continue
-                original_path = Path(original).resolve()
-                original_path.relative_to(resource_root)
-                if not original_path.is_file() or original_path.is_symlink():
-                    raise ValueError(f"原始归档文件不存在或不安全: {original_path}")
-                originals.append(original_path)
-        trash = None
-        if settings.recycle_extracted_sources:
-            try:
-                from send2trash import send2trash as trash
-            except ImportError as exc:
-                raise RuntimeError("缺少 send2trash，未删除原始归档或批次副本") from exc
-        removed = []
-        for original in dict.fromkeys(originals):
-            trash(str(original))
-            removed.append(f"回收站:{original.name}")
-        for source in resolved:
-            if trash:
-                trash(str(source))
-                removed.append(f"回收站:{source.name}")
-            else:
-                source.unlink()
-                removed.append(f"临时副本:{source.name}")
-        return removed
-
-    def create_output(path: str, default: Path) -> Path | None:
-        if locked_root is None:
-            return local(path) if path.strip() else None
-        target = local(path if path.strip() else str(default))
-        if target == locked_root or target == default.parent:
-            raise ValueError("请在批次目录内为该归档指定独立输出子目录")
-        target.mkdir(parents=True, exist_ok=False)
-        return target
+    def password_provider(path) -> list[str]:
+        return candidates_for(path)[0]
 
     @tool
     def find_archives(path: str = "", recursive: bool = True) -> str:
@@ -170,6 +115,7 @@ def make_archive_tools(
             report = archive_core.inspect_numbered_group(
                 group["parts"], group["numbers"], group["base"],
                 sevenzip.resolve_7z(settings.seven_zip_path) or settings.seven_zip_path,
+                passwords=candidates_for(local(group["parts"][0]))[0],
             )
             report["normalized_part_names"] = [
                 Path(name).name for name in report.get("normalized_part_names", [])
@@ -189,7 +135,7 @@ def make_archive_tools(
             archive_path = local(path)
             if resolve_volume and is_volume_name(archive_path.name):
                 archive_path = local(str(resolve_volume_entry(archive_path)))
-            candidates, _ = _password_candidates(settings, archive_path, password, resource_name)
+            candidates, _ = candidates_for(archive_path, password)
             seven = sevenzip.resolve_7z(settings.seven_zip_path)
             report = archive_core.inspect_archive(
                 archive_path,
@@ -215,7 +161,7 @@ def make_archive_tools(
         password: 针对这个压缩包的明确密码（不同压缩包可分别传入）。嵌套归档会优先继承父级密码。
         还会自动尝试：解压信息接口中的密码、压缩包名称/说明文本中的密码、
         以及密码本（默认 D:\\password.txt）。
-         recurse: 是否自动递归。监控批次应关闭递归，逐层确认处理。
+         recurse: 是否自动递归。源卷不会被回收。
         resolve_volume: 是否按标准分卷规则自动定位主卷；默认为 true。模型已判断为独立文件时传 false。
         返回输出目录、文件数、文件清单、密码来源统计与错误信息。"""
         try:
@@ -232,43 +178,28 @@ def make_archive_tools(
             archive_path = local(path)
             if resolve_volume and is_volume_name(archive_path.name):
                 archive_path = local(str(resolve_volume_entry(archive_path)))
-            candidates, sources = _password_candidates(settings, archive_path, password, resource_name)
-            default_dest = archive_path.parent / archive_core.suggest_dest_name(archive_path)
-            dest_path = create_output(dest, default_dest)
-
-            def password_provider(path) -> list[str]:
-                return _password_candidates(settings, path, resource_name=resource_name)[0]
-
+            candidates, sources = candidates_for(archive_path, password)
             report = archive_core.extract_archive(
                 archive_path,
-                dest_path,
+                local(dest) if dest.strip() else None,
                 passwords=candidates,
-                recurse=recurse if locked_root is None else False,
+                recurse=recurse,
                 seven_zip_path=seven_path,
                 password_provider=password_provider,
                 progress=progress,
                 resolve_volume=resolve_volume,
                 allow_password_api=False,
             )
-            if locked_root is not None:
-                if report.get("errors"):
-                    raise RuntimeError("解压结果含失败项，保留批次归档副本: " + "; ".join(report["errors"]))
-                removed_sources = [archive_path, *(report.get("source_parts") or [])]
-                removed = clear_batch_archives([Path(item) for item in removed_sources])
-                report["removed_batch_archives"] = removed
-                if progress:
-                    progress("已清理批次归档副本: " + ", ".join(removed))
             report["password_sources"] = sources
             payload = compact_report(report)
-            if locked_root is None:
-                payload["report_file"] = save_report(settings, "extract", report)
+            payload["report_file"] = save_report(settings, "extract", report)
             return to_json(payload)
         except Exception as exc:
             return to_json(error_payload(exc, path=str(path)))
 
     @tool
     def extract_archive_group(paths: list[str], dest: str = "", password: str = "") -> str:
-        """验证编号候选组为分卷后，从临时标准首卷解压一层；监控批次会在成功后清理批次副本。"""
+        """验证编号候选组为分卷后，从临时标准首卷解压，不回收源卷。"""
         try:
             availability = sevenzip.status(settings)
             if not availability.get("available"):
@@ -280,30 +211,17 @@ def make_archive_tools(
             requested = {item.resolve() for item in resolved}
             if group is None or {Path(item).resolve() for item in group["parts"]} != requested:
                 raise ValueError("路径不构成一致的编号候选组")
-            candidates, sources = _password_candidates(settings, resolved[0], password, resource_name)
+            candidates, sources = candidates_for(local(group["parts"][0]), password)
 
-            def password_provider(path) -> list[str]:
-                return _password_candidates(settings, path, resource_name=resource_name)[0]
-
-            default_dest = resolved[0].parent / group["base"]
-            dest_path = create_output(dest, default_dest)
+            dest_path = local(dest) if dest.strip() else resolved[0].parent / group["base"]
             report = archive_core.extract_numbered_group(
                 group["parts"], group["numbers"], group["base"], dest_path,
                 passwords=candidates, seven_zip_path=availability.get("path") or settings.seven_zip_path,
-                progress=progress, password_provider=password_provider,
-                recurse=locked_root is None,
+                progress=progress, password_provider=password_provider, recurse=True,
             )
-            if locked_root is not None:
-                if report.get("errors"):
-                    raise RuntimeError("解压结果含失败项，保留批次分卷副本: " + "; ".join(report["errors"]))
-                removed = clear_batch_archives([Path(item) for item in group["parts"]])
-                report["removed_batch_archives"] = removed
-                if progress:
-                    progress("已清理批次分卷副本: " + ", ".join(removed))
             report["password_sources"] = sources
             payload = compact_report(report)
-            if locked_root is None:
-                payload["report_file"] = save_report(settings, "extract-group", report)
+            payload["report_file"] = save_report(settings, "extract-group", report)
             return to_json(payload)
         except Exception as exc:
             return to_json(error_payload(exc))
@@ -367,9 +285,5 @@ def make_archive_tools(
 def make_unpack_tools(
     settings: Settings,
     progress: Callable[[str], None] | None = None,
-    locked_root: Path | None = None,
-    resource_name: str = "",
 ) -> list:
-    return make_analysis_tools(settings, locked_root, resource_name) + make_archive_tools(
-        settings, progress=progress, locked_root=locked_root, resource_name=resource_name,
-    )
+    return make_analysis_tools(settings) + make_archive_tools(settings, progress=progress)

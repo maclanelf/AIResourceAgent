@@ -18,8 +18,8 @@ SKIP_DIRS = {".aira", "__pycache__", ".git", ".svn", ".idea", ".vscode"}
 NOTE_KEY_RE = PASSWORD_KEY_RE
 NUMBERED_NAME_PATTERNS = (
     re.compile(r"^(?P<base>.+?)\.part(?P<num>\d{1,6})(?P<tail>\.[^.]+)$", re.IGNORECASE),
-    re.compile(r"^(?P<base>.+?)[._ -](?P<num>\d{1,6})(?P<tail>(?:\.[^.]+)*)$", re.IGNORECASE),
     re.compile(r"^(?P<base>.+?)(?P<marker>\.7z|\.zip)\.(?P<num>\d{3,})$", re.IGNORECASE),
+    re.compile(r"^(?P<base>.+?)[._ -](?P<num>\d{1,6})(?P<tail>(?:\.[^.]+)*)$", re.IGNORECASE),
     re.compile(r"^(?P<base>.+)\.r(?P<num>\d{2,3})$", re.IGNORECASE),
 )
 _ANNOTATED_7Z_VOLUME = re.compile(r"(?P<base>.+)\.7z\.(?P<num>[0-9]{3,6})(?P<note>\D.*)?", re.I)
@@ -98,47 +98,6 @@ def _record(path: Path, detected_format: str | None = None) -> dict[str, Any]:
         "volume": info["volume"],
         "is_archive": detected != "unknown" or info["volume"] is not None,
     }
-
-
-def _part_name_candidates(files: list[Path]) -> list[dict[str, Any]]:
-    possible: dict[tuple[str, str, str, str], list[dict[str, Any]]] = {}
-    for path in files:
-        pattern = next((item for item in NUMBERED_NAME_PATTERNS if item.match(path.name)), None)
-        match = pattern.match(path.name) if pattern else None
-        if match is None:
-            continue
-        try:
-            size = path.stat().st_size
-        except OSError:
-            size = 0
-        info = format_info(path)
-        groups = match.groupdict()
-        suffix = (groups.get("tail") or groups.get("marker") or "").lower()
-        kind = pattern.pattern
-        key = (str(path.parent).lower(), kind, match.group("base").lower(), suffix)
-        possible.setdefault(key, []).append(
-            {
-                "path": str(path),
-                "name": path.name,
-                "part_number": int(match.group("num")),
-                "size": size,
-                "detected_format": info["effective_format"],
-                "sniffed_format": info["sniffed_format"],
-            }
-        )
-
-    candidates = []
-    for parts in possible.values():
-        if len(parts) < 2:
-            continue
-        parts.sort(key=lambda item: item["part_number"])
-        candidates.append(
-            {
-                "reason": "文件名具有相同主体和编号结构；仅为待判断候选，不代表确认是分卷压缩包。",
-                "parts": parts,
-            }
-        )
-    return candidates
 
 
 def _numbered_name_candidates(files: list[Path]) -> list[dict[str, Any]]:
@@ -286,7 +245,7 @@ def _collect_text_notes(files: list[Path], root: Path, max_files: int = 30, max_
         if suffix not in TEXT_SUFFIXES:
             continue
         name_lower = path.name.lower()
-        if suffix in {".txt", ".md", ".nfo", ".url"} or any(
+        if suffix in {".txt", ".md", ".nfo", ".url", ".docx"} or any(
             word in name_lower for word in ("readme", "说明", "密码", "解压", "教程", "注意")
         ):
             candidates.append(path)

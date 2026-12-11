@@ -10,21 +10,12 @@ from typing import Any
 from aira.config import Settings
 
 
-def resolve_local(settings: Settings, path: str, locked_root: Path | None = None) -> Path:
+def resolve_local(settings: Settings, path: str) -> Path:
     text = (path or "").strip().strip('"').strip("'")
-    expanded = Path(text if locked_root is not None else os.path.expandvars(text)).expanduser()
+    expanded = Path(os.path.expandvars(text)).expanduser()
     if not expanded.is_absolute():
-        expanded = (locked_root or settings.workdir_path) / expanded
-    resolved = expanded.resolve()
-    if locked_root is not None:
-        batch_root = locked_root.expanduser().resolve()
-        try:
-            within_batch = os.path.commonpath((str(batch_root), str(resolved))) == str(batch_root)
-        except ValueError:
-            within_batch = False
-        if not within_batch:
-            raise ValueError(f"路径超出当前资源批次: {path}")
-    return resolved
+        expanded = settings.workdir_path / expanded
+    return expanded.resolve()
 
 
 def to_json(data: Any) -> str:

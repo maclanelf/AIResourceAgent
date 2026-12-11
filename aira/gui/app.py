@@ -92,7 +92,7 @@ class Application:
         self.notebook = ttk.Notebook(container)
         self.notebook.pack(fill="both", expand=True)
 
-        self.monitor_tab = MonitorTab(self.notebook, self)
+        self.monitor_tab = MonitorTab(self.notebook)
         self.config_tab = ConfigTab(self.notebook, self)
         self.notebook.add(self.monitor_tab, text="  运行监控  ")
         self.notebook.add(self.config_tab, text="  配置  ")
@@ -114,17 +114,9 @@ class Application:
             seven_status = "7-Zip 未知"
         self.header_status_var.set(f"{api_status} · {seven_status} · v{__version__}")
 
-    def select_config_tab(self) -> None:
-        self.notebook.select(self.config_tab)
-
     def _auto_start(self) -> None:
         settings = get_settings()
         if not settings.auto_monitor:
-            return
-        if not settings.openai_api_key.strip():
-            self.monitor_tab.log(
-                "信息", "已启用启动后自动监控，但未配置 API Key，监控未自动启动。"
-            )
             return
         self.monitor_tab.start_monitoring(auto=True)
 

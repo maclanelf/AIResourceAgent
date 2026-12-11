@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import re
+import zipfile
+import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -21,6 +23,7 @@ TEXT_SUFFIXES = {
     ".xml",
     ".yaml",
     ".yml",
+    ".docx",
 }
 
 PASSWORD_KEY_RE = re.compile(
@@ -69,6 +72,24 @@ def _decode_bytes(data: bytes) -> str:
 
 
 def decode_text_file(path: str | Path, max_bytes: int = 262144) -> str:
+    path = Path(path)
+    if path.suffix.lower() == ".docx":
+        try:
+            with zipfile.ZipFile(path) as document:
+                info = document.getinfo("word/document.xml")
+                if info.file_size > max_bytes * 4:
+                    return ""
+                content = document.read("word/document.xml")
+            root = ET.fromstring(content)
+            text = "\n".join(
+                "".join(node.text or "" for node in paragraph.iter()
+                        if node.tag.endswith("}t"))
+                for paragraph in root.iter()
+                if paragraph.tag.endswith("}p")
+            )
+            return text[:max_bytes]
+        except (OSError, KeyError, zipfile.BadZipFile, ET.ParseError):
+            return ""
     try:
         with open(path, "rb") as handle:
             data = handle.read(max_bytes)
