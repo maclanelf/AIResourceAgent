@@ -155,6 +155,7 @@ def _seven_zip_extract(
     dest: Path,
     passwords: list[str],
     progress: Callable[[str], None] | None = None,
+    strict: bool = False,
 ) -> tuple[int, list[str], bool]:
     # An unpassworded extraction of an encrypted archive is a full failed
     # pass. Let 7-Zip try the supplied candidates directly instead.
@@ -247,7 +248,7 @@ def _seven_zip_extract(
             finally:
                 reader_thread.join(timeout=5)
             output = _decode_output(b"".join(output_parts)).strip()
-            if returncode in (0, 1):
+            if returncode == 0 or (returncode == 1 and not strict):
                 _merge_tree(tmp_root, dest)
                 warnings = [output[-1000:]] if returncode == 1 and output else []
                 attempts = index
@@ -513,6 +514,7 @@ def extract_archive(
     progress: Callable[[str], None] | None = None,
     resolve_volume: bool = True,
     allow_password_api: bool = True,
+    strict: bool = False,
 ) -> dict[str, Any]:
     requested = Path(archive).expanduser().resolve()
     if not requested.is_file():
@@ -624,7 +626,7 @@ def extract_archive(
     if seven:
         tool = f"7z ({seven})"
         passwords_tried, seven_warnings, _ = _seven_zip_extract(
-            seven, src, dest_path, password_list, progress=progress
+            seven, src, dest_path, password_list, progress=progress, strict=strict
         )
         warnings.extend(seven_warnings)
     elif fmt == "zip":

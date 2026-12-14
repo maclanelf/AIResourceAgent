@@ -135,6 +135,10 @@ class ArchiveWatcher:
             except Exception as exc:
                 self._emit("错误", f"目录检测回调失败: {exc}")
 
+    def has_pending(self, resource: Path) -> bool:
+        with self._lock:
+            return any(resource in Path(key).parents for key in self._pending)
+
     def _process_pending(self) -> None:
         now_monotonic = time.monotonic()
         with self._lock:

@@ -36,7 +36,8 @@ class Settings(BaseSettings):
     watch_exclude_keywords: str = ",".join(DEFAULT_WATCH_EXCLUDE_KEYWORDS)
     auto_monitor: bool = True
     recycle_extracted_sources: bool = True
-    auto_clean_junk: bool = False
+    auto_clean_junk: bool = True
+    junk_file_size_kb: int = 50
     password_book_path: Path = Path(r"D:\password.txt")
     seven_zip_path: str = ""
 

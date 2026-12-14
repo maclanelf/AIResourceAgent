@@ -372,7 +372,7 @@ def run_selftest() -> int:
 
         results.append(_check("改名分卷密码阻塞", test_encrypted_renamed_volume_probe))
 
-        def test_monitor_detection_only() -> str:
+        def test_monitor_dispatch() -> str:
             from types import SimpleNamespace
 
             from aira.gui.monitor_tab import MonitorTab
@@ -381,28 +381,281 @@ def run_selftest() -> int:
             watch_dir = root / "monitor_case"
             resource = watch_dir / "resource"
             resource.mkdir(parents=True)
-            source = resource / "sample.zip"
+            sub = resource / "sub"
+            sub.mkdir()
+            source = sub / "sample.zip"
             source.write_bytes(b"fixture")
             logs = []
+            submitted = []
+            cancelled = threading.Event()
             tab = SimpleNamespace(
                 detected=0,
                 _post=lambda callback: callback(), _update_stats=lambda: None,
                 log=lambda level, text: logs.append((level, text)),
+                _pipeline=SimpleNamespace(submit=lambda path, *_: submitted.append(path) or True),
             )
             watcher = ArchiveWatcher(
                 directory=watch_dir,
-                on_ready=lambda path: MonitorTab._archive_ready(tab, path),
+                on_ready=lambda path: MonitorTab._archive_ready(tab, path, settings, cancelled, watcher),
+                on_event=lambda level, text: logs.append((level, text)),
             )
             for count in (1, 2):
                 with patch("aira.gui.watcher.time.time", return_value=source.stat().st_mtime + 60):
                     watcher.scan_existing()
                     watcher._process_pending()
-                assert tab.detected == count
-            assert len(logs) == 2 and list(resource.iterdir()) == [source]
+                assert tab.detected == count, (tab.detected, logs, watcher._pending)
+            assert list(sub.iterdir()) == [source]
+            assert submitted == [resource.resolve(), resource.resolve()], submitted
             assert source.read_bytes() == b"fixture"
-            return "同一目录可重复检测，源文件未改动"
+            return "回调只派发直属目录，不直接修改文件"
 
-        results.append(_check("监控仅检测目录", test_monitor_detection_only))
+        results.append(_check("监控目录任务派发", test_monitor_dispatch))
+
+        def test_resource_pipeline() -> str:
+            from aira import pipeline
+
+            resource = root / "pipeline_case" / "1"
+            sub = resource / "sub"
+            sub.mkdir(parents=True)
+            inner = root / "inner-fixture.7z"
+            _make_encrypted_7z(inner, "agent-fixture", "nested", "nested/output.txt")
+            outer = sub / "outer.dat"
+            with zipfile.ZipFile(outer, "w") as archive:
+                archive.write(inner, "密码提示/inner.7z")
+                archive.writestr("dir/output.txt", "outer")
+            (resource / "output.txt").write_text("original", encoding="utf-8")
+            (resource / "bad.zip").write_bytes(b"not a ZIP")
+            (resource / "missing.7z.002").write_bytes(b"missing first half")
+            book = root / "pipeline-passwords.txt"
+            book.write_text("book-fixture\n", encoding="utf-8")
+            config = Settings(openai_api_key="", workdir=root, password_book_path=book,
+                              unpack_info_api_url="http://unused.test", unpack_info_api_auto=True,
+                              recycle_extracted_sources=True, auto_clean_junk=False)
+            calls = []
+            recycled = []
+
+            def ask(_, task, data):
+                calls.append((task, data))
+                return {"passwords": ["agent-fixture"]} if task == "tree" and "inner.7z" in data else {}
+
+            def recycle(path):
+                recycled.append(path.name)
+                if path.is_dir():
+                    path.rmdir()
+                else:
+                    assert (resource / "2-output.txt").exists()
+                    path.unlink()
+
+            def lookup(_settings, _directory):
+                assert (resource / "outer.zip").is_file()
+                assert not sub.exists()
+                return {"ok": True, "password_hints": ["api-fixture"]}
+
+            with patch.object(pipeline._Analyzer, "ask", ask), patch.object(pipeline, "_trash", recycle), patch.object(
+                pipeline, "query_unpack_info", side_effect=lookup
+            ) as query, patch.object(pipeline, "extract_archive", wraps=pipeline.extract_archive) as extract:
+                worker = pipeline.ResourcePipeline(lambda *_: None)
+                outputs = worker.process(resource, config, *pipeline._inventory(resource))
+                query.assert_called_once_with(config, str(resource))
+                nested_call = next(call for call in extract.call_args_list if call.args[0].name == "inner.7z")
+                assert nested_call.args[0].parent == resource and not nested_call.kwargs["allow_password_api"]
+                assert {"agent-fixture", "api-fixture", "book-fixture"} <= set(nested_call.kwargs["passwords"])
+            assert [task for task, _ in calls] == ["tree", "rename", "volumes"] * 3
+            assert {"sub", "密码提示", "dir", "outer.zip", "nested", "inner.7z"} == set(recycled), recycled
+            assert {p.name for p in outputs} == {"output.txt", "2-output.txt", "3-output.txt", "bad.zip", "missing.7z.002"}
+            assert [(resource / name).read_text(encoding="utf-8") for name in (
+                "output.txt", "2-output.txt", "3-output.txt")] == ["original", "outer", "nested"]
+            return "查询前平铺并回收空目录，所有解压层复用资源目录的查询结果"
+
+        results.append(_check("监控资源分层流水线", test_resource_pipeline))
+
+        def test_pipeline_disguised_archives() -> str:
+            from aira import pipeline
+
+            seven = resolve_7z(settings.seven_zip_path)
+            assert seven, "真实 WIM 回归测试需要完整的 7-Zip"
+            case = root / "pipeline_disguised" / "20260527_004"
+            case.mkdir(parents=True)
+            disguised_zip = case / "20260527_004.wim"
+            with zipfile.ZipFile(disguised_zip, "w") as zf:
+                zf.writestr("from-zip.txt", "zip")
+            payload = root / "from-wim.txt"
+            payload.write_text("wim", encoding="utf-8")
+            disguised_wim = case / "image.随机后缀"
+            subprocess.run([seven, "a", "-twim", str(disguised_wim), str(payload)],
+                           check=True, capture_output=True, timeout=30)
+            assert probe_archive_format(disguised_wim, seven) == "wim"
+            config = Settings(openai_api_key="", workdir=root, seven_zip_path=seven, unpack_info_api_url="",
+                              password_book_path=root / "none.txt", recycle_extracted_sources=False,
+                              auto_clean_junk=False)
+            logs = []
+
+            def ask(_, task, data):
+                if task == "rename" and any(item["name"] == disguised_zip.name for item in data):
+                    formats = {item["name"]: item["format"] for item in data}
+                    assert formats == {disguised_zip.name: "zip", disguised_wim.name: "wim"}
+                    return {"suffixes": {disguised_zip.name: ".7z", disguised_wim.name: ".rar"}}
+                return {}
+
+            with patch.object(pipeline._Analyzer, "ask", ask):
+                worker = pipeline.ResourcePipeline(lambda _, text: logs.append(text))
+                worker.process(case, config, *pipeline._inventory(case))
+            assert (case / "20260527_004.zip").is_file() and (case / "image.wim").is_file(), logs
+            assert not disguised_zip.exists() and not disguised_wim.exists(), logs
+            assert (case / "from-zip.txt").read_text(encoding="utf-8") == "zip", logs
+            assert (case / payload.name).read_text(encoding="utf-8") == "wim", logs
+            assert "失败或未完成 0 项" in logs[-1], logs
+            return "伪装成 WIM 的 ZIP 和任意尾缀的真实 WIM 均按工具结果改名并解包"
+
+        results.append(_check("监控任意尾缀归档识别", test_pipeline_disguised_archives))
+
+        def test_pipeline_agent_format_fallback() -> str:
+            from aira import pipeline
+
+            case = root / "pipeline_agent_fallback"
+            case.mkdir()
+            source = case / "payload.临时后缀"
+            plain = case / "notes.txt"
+            source.write_bytes(b"heuristic fixture")
+            plain.write_text("plain text", encoding="utf-8")
+            analyzer = pipeline._Analyzer(settings, lambda *_: None)
+            with patch.object(analyzer, "ask", side_effect=lambda task, data: {
+                "suffixes": {source.name: ".7z"}
+            } if task == "rename" else {}):
+                paths, formats = pipeline._normalize([source, plain], "", analyzer, lambda *_: None)
+                jobs = pipeline._jobs(paths, formats, analyzer)
+            renamed = case / "payload.7z"
+            assert jobs == [(renamed, [renamed], False, None)], jobs
+            assert renamed.is_file() and not source.exists() and plain.is_file()
+            return "本地工具无法确认时仅改名 Agent 有依据指出的文件"
+
+        results.append(_check("监控 Agent 归档格式兜底", test_pipeline_agent_format_fallback))
+
+        def test_pipeline_split() -> str:
+            from aira import pipeline
+
+            seven = resolve_7z(settings.seven_zip_path)
+            assert seven, "分卷回归测试需要 7-Zip"
+            case = root / "pipeline_split"
+            case.mkdir()
+            payload = root / "split-data.bin"
+            payload.write_bytes(os.urandom(12000))
+            subprocess.run([seven, "a", "-t7z", "-v4k", str(case / "bundle.7z"), str(payload)],
+                           check=True, capture_output=True, timeout=30)
+            volumes = list(case.glob("bundle.7z.*"))
+            assert len(volumes) > 1
+            for volume in volumes:
+                volume.rename(volume.with_name(volume.name + "-note"))
+
+            def recycle(path):
+                assert (case / payload.name).read_bytes() == payload.read_bytes()
+                path.unlink()
+
+            config = Settings(openai_api_key="", workdir=root, recycle_extracted_sources=True,
+                              unpack_info_api_url="", password_book_path=root / "none.txt", auto_clean_junk=False)
+            with patch.object(pipeline, "_trash", side_effect=recycle) as trash:
+                worker = pipeline.ResourcePipeline(lambda *_: None)
+                worker.process(case, config, *pipeline._inventory(case))
+                assert {call.args[0] for call in trash.call_args_list} == set(volumes)
+            assert list(case.iterdir()) == [case / payload.name]
+            return f"{len(volumes)} 卷恢复标准文件名并从首卷完整解压"
+
+        results.append(_check("监控分卷改名及回收", test_pipeline_split))
+
+        def test_pipeline_standard_7z_names() -> str:
+            from aira import pipeline
+
+            case = root / "pipeline_standard_7z"
+            case.mkdir()
+            first = case / "姝姬.7z.001"
+            second = case / "姝姬.7z.002"
+            first.write_bytes(b"7z\xbc\xaf\x27\x1c" + b"fixture")
+            second.write_bytes(b"continuation")
+            analyzer = pipeline._Analyzer(settings, lambda *_: None)
+            normalized, formats = pipeline._normalize([first, second], "", analyzer, lambda *_: None)
+            assert [item.name for item in normalized] == [first.name, second.name]
+            assert formats[first] == formats[second] == "7z"
+            return "已有 7z 分卷后缀不会重复追加扩展名"
+
+        results.append(_check("监控标准分卷命名保护", test_pipeline_standard_7z_names))
+
+        def test_agent_volume_suffix_is_authoritative() -> str:
+            from aira import pipeline
+
+            case = root / "agent_suffix_case"
+            case.mkdir()
+            first = case / "姝姬.7z.001"
+            second = case / "姝姬.7z.002"
+            first.write_bytes(b"7z\xbc\xaf\x27\x1cfixture")
+            second.write_bytes(b"continuation")
+            analyzer = pipeline._Analyzer(settings, lambda *_: None)
+            with patch.object(analyzer, "ask", return_value={"suffixes": {
+                first.name: ".7z.001", second.name: ".7z.002"
+            }}):
+                normalized, _ = pipeline._normalize([first, second], "", analyzer, lambda *_: None)
+            assert [item.name for item in normalized] == [first.name, second.name]
+            assert all(".7z.7z." not in item.name for item in normalized)
+            return "接受 Agent 的分卷后缀建议并规范化为唯一扩展名"
+
+        results.append(_check("Agent 分卷后缀建议", test_agent_volume_suffix_is_authoritative))
+
+        def test_agent_annotated_volume_suffix() -> str:
+            from aira import pipeline
+
+            case = root / "agent_annotated_volume_case"
+            case.mkdir()
+            first = case / "2.7z.001删除中文"
+            second = case / "2.7z.002"
+            first.write_bytes(b"7z\xbc\xaf\x27\x1cfixture")
+            second.write_bytes(b"continuation")
+            analyzer = pipeline._Analyzer(settings, lambda *_: None)
+            with patch.object(analyzer, "ask", return_value={"suffixes": {
+                first.name: ".7z.001", second.name: ".7z.002"
+            }}):
+                normalized, formats = pipeline._normalize([first, second], "", analyzer, lambda *_: None)
+            assert [item.name for item in normalized] == ["2.7z.001", "2.7z.002"]
+            assert formats[normalized[0]] == formats[normalized[1]] == "7z"
+            return "清除分卷尾部提示后接受 Agent 的完整后缀建议"
+
+        results.append(_check("Agent 尾注分卷建议", test_agent_annotated_volume_suffix))
+
+        def test_resource_queue() -> str:
+            from aira import pipeline
+
+            folders = [root / "queue_case" / name for name in ("1", "2")]
+            for folder in folders:
+                folder.mkdir(parents=True)
+                (folder / "file.txt").touch()
+            started = threading.Event()
+            release = threading.Event()
+            ended = threading.Event()
+            order = []
+
+            def process(folder, *_):
+                order.append(folder.name)
+                if folder == folders[0]:
+                    started.set()
+                    assert release.wait(5)
+                else:
+                    ended.set()
+                return {}
+
+            with patch.object(pipeline.ResourcePipeline, "process", side_effect=process):
+                worker = pipeline.ResourcePipeline(lambda *_: None)
+                cancelled = threading.Event()
+                assert worker.submit(folders[0], settings, cancelled, lambda: False)
+                try:
+                    assert started.wait(5)
+                    assert worker.submit(folders[1], settings, cancelled, lambda: False)
+                    assert not worker.submit(folders[1], settings, cancelled, lambda: False)
+                    assert order == ["1"]
+                finally:
+                    release.set()
+                assert ended.wait(5)
+            assert order == ["1", "2"]
+            return "前一目录完成后才开始下一个目录"
+
+        results.append(_check("监控资源串行队列", test_resource_queue))
 
         def test_password_book() -> str:
             book = root / "password_book.txt"

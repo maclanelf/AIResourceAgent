@@ -22,7 +22,6 @@ ARCHIVE_SUFFIXES = (".zip", ".rar", ".7z", ".gz", ".bz2", ".xz") + TAR_SUFFIXES
 VOLUME_PATTERNS: tuple[tuple[str, str, re.Pattern[str]], ...] = (
     ("rar_part", "rar", re.compile(r"^(?P<base>.+)\.part(?P<num>\d+)\.rar$", re.IGNORECASE)),
     ("rar_part", "rar", re.compile(r"^(?P<base>.+)\.part(?P<num>\d+)\.exe$", re.IGNORECASE)),
-    ("rar_part", "rar", re.compile(r"^(?P<base>.+)\.part(?P<num>\d+)\.[^.]+$", re.IGNORECASE)),
     ("rar_old", "rar", re.compile(r"^(?P<base>.+)\.r(?P<num>\d{2,3})$", re.IGNORECASE)),
     ("split_7z", "7z", re.compile(r"^(?P<base>.+)\.7z\.(?P<num>\d{3,})$", re.IGNORECASE)),
     ("split_zip", "zip", re.compile(r"^(?P<base>.+)\.zip\.(?P<num>\d{3,})$", re.IGNORECASE)),

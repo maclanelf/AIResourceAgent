@@ -331,7 +331,14 @@ class ConfigTab(ttk.Frame):
             2,
             "自动清理杂乱资源",
             "AUTO_CLEAN_JUNK",
-            hint="参数保留，待自动清理流程接入后生效",
+            hint="嵌套解压完成后按文件大小自动清理",
+        )
+        self._entry(
+            section,
+            3,
+            "杂乱文件大小阈值（KB）",
+            "JUNK_FILE_SIZE_KB",
+            hint="根目录中小于该大小的非压缩包文件移入回收站",
         )
 
     def _on_exclude_wheel(self, event) -> str:
@@ -464,6 +471,7 @@ class ConfigTab(ttk.Frame):
             "OPENAI_BASE_URL": settings.openai_base_url,
             "MODEL": settings.model,
             "WATCH_STABLE_SECONDS": settings.watch_stable_seconds,
+            "JUNK_FILE_SIZE_KB": settings.junk_file_size_kb,
             "PASSWORD_BOOK_PATH": settings.password_book_path,
             "SEVEN_ZIP_PATH": settings.seven_zip_path,
             "UNPACK_INFO_API_URL": settings.unpack_info_api_url,
@@ -563,6 +571,7 @@ class ConfigTab(ttk.Frame):
             exclude_keywords = ",".join(parse_exclude_keywords(exclude_text))
 
             self._validated("WATCH_STABLE_SECONDS", float, "文件稳定秒数", 0.5)
+            self._validated("JUNK_FILE_SIZE_KB", int, "杂乱文件大小阈值", 0)
             self._validated("UNPACK_INFO_API_TIMEOUT", int, "接口超时", 1)
             self._validated("WEBDAV_TIMEOUT", int, "WebDAV 超时", 1)
             self._validated("WEBDAV_MAX_WORKERS", int, "并加上传数", 1)
@@ -581,6 +590,7 @@ class ConfigTab(ttk.Frame):
                     self.vars["RECYCLE_EXTRACTED_SOURCES"].get()
                 ),
                 "AUTO_CLEAN_JUNK": bool(self.vars["AUTO_CLEAN_JUNK"].get()),
+                "JUNK_FILE_SIZE_KB": str(self.vars["JUNK_FILE_SIZE_KB"].get()).strip(),
                 "PASSWORD_BOOK_PATH": str(self.vars["PASSWORD_BOOK_PATH"].get()).strip(),
                 "SEVEN_ZIP_PATH": str(self.vars["SEVEN_ZIP_PATH"].get()).strip(),
                 "UNPACK_INFO_API_URL": str(
