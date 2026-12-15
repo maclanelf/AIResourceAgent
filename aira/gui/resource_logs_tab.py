@@ -26,11 +26,13 @@ class ResourceLogsTab(ttk.Frame):
         ttk.Button(toolbar, text="查询", command=self.refresh).pack(side="left")
         ttk.Button(toolbar, text="刷新", command=self.refresh).pack(side="left", padx=6)
 
-        columns = ("resource", "status", "updated")
+        columns = ("index", "resource", "status", "updated")
         self.tree = ttk.Treeview(self, columns=columns, show="headings", height=9)
+        self.tree.heading("index", text="序号")
         self.tree.heading("resource", text="资源名称")
         self.tree.heading("status", text="解压状态")
         self.tree.heading("updated", text="最近更新")
+        self.tree.column("index", width=55, anchor="center", stretch=False)
         self.tree.column("resource", width=280, anchor="w")
         self.tree.column("status", width=100, anchor="center")
         self.tree.column("updated", width=170, anchor="center")
@@ -62,7 +64,8 @@ class ResourceLogsTab(ttk.Frame):
 
     @staticmethod
     def _text_area(parent) -> tk.Text:
-        text = tk.Text(parent, height=7, wrap="word", state="disabled", font=("Consolas", 9))
+        text = tk.Text(parent, height=7, wrap="word", state="disabled", font=("Consolas", 9),
+                       background="#f1f4f8", foreground="#172238", relief="flat", padx=8, pady=6)
         scroll = ttk.Scrollbar(parent, orient="vertical", command=text.yview)
         text.configure(yscrollcommand=scroll.set)
         text.pack(side="left", fill="both", expand=True)
@@ -74,9 +77,9 @@ class ResourceLogsTab(ttk.Frame):
         selected_name = self.tree.item(selected[0], "values")[0] if selected else None
         for item in self.tree.get_children():
             self.tree.delete(item)
-        for row in self.store.search(self.query_var.get()):
+        for index, row in enumerate(self.store.search(self.query_var.get()), start=1):
             self.tree.insert("", "end", iid=row["resource_name"], values=(
-                row["resource_name"], row["status"], row["updated_at"],
+                index, row["resource_name"], row["status"], row["updated_at"],
             ))
         if selected_name and self.tree.exists(selected_name):
             self.tree.selection_set(selected_name)
@@ -95,6 +98,7 @@ class ResourceLogsTab(ttk.Frame):
         self._history = history
         self.history_keys.delete(0, "end")
         self._history_key_list = sorted(history, reverse=True)
+        self.history_keys.configure(font=("TkDefaultFont", 10, "bold"))
         for key in self._history_key_list:
             self.history_keys.insert("end", key)
         self._set_text(self.current_text, row["current_log"])

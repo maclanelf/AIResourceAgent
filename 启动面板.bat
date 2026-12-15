@@ -6,7 +6,7 @@ cd /d "%~dp0"
 set "CHECK_ONLY=0"
 if /i "%~1"=="--check" set "CHECK_ONLY=1"
 set "PYEXE="
-set "IMPORT_TEST=import tkinter, watchdog, langgraph, langchain, langchain_openai, pydantic_settings, py7zr, rarfile, pyzipper, requests, aira.gui.app"
+set "IMPORT_TEST=import tkinter, watchdog, langgraph, langchain, langchain_openai, pydantic_settings, py7zr, rarfile, pyzipper, requests, fastapi, uvicorn, aira.gui.app, aira.web"
 set "CONFIG_TEST=from aira.config import Settings; Settings()"
 
 for /f "usebackq delims=" %%I in (`py -3 -c "import sys;print(sys.executable)" 2^>nul`) do set "PYEXE=%%I"
@@ -39,6 +39,9 @@ if "%CHECK_ONLY%"=="1" (
     echo Preflight OK
     exit /b 0
 )
+
+"%PYEXE%" -c "from aira.web import ensure_running; ensure_running()"
+if errorlevel 1 goto :web_launch_failed
 
 start "" /d "%~dp0" "%PYWEXE%" "%~dp0main.py"
 if errorlevel 1 goto :launch_failed
@@ -89,6 +92,13 @@ exit /b 1
 echo.
 echo [AIResourceAgent] GUI 启动失败，请尝试在命令行运行：
 echo python main.py
+echo.
+pause
+exit /b 1
+
+:web_launch_failed
+echo.
+echo [AIResourceAgent] Web 服务启动失败，请检查 workspace\logs\web-service.log。
 echo.
 pause
 exit /b 1

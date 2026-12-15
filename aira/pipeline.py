@@ -129,6 +129,11 @@ class ResourcePipeline:
             self._queue.put((root, settings, cancelled, busy))
             return True
 
+    @property
+    def busy(self) -> bool:
+        with self._lock:
+            return bool(self._pending or self._active)
+
     def _run(self) -> None:
         while True:
             root, settings, cancelled, busy = self._queue.get()
