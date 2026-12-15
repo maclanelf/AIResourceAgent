@@ -150,7 +150,7 @@ class ResourcePipeline:
                 resource_lines.append(line)
                 if self.resource_logs:
                     try:
-                        self.resource_logs.append(root.name, line)
+                        self.resource_logs.append(str(root.parent), root.name, line)
                     except Exception:
                         pass
 
@@ -174,14 +174,14 @@ class ResourcePipeline:
                 previous = self._last.get(root)
                 if snapshot and (previous is None or any(previous.get(path) != sig for path, sig in snapshot.items())):
                     if self.resource_logs:
-                        history_key, _ = self.resource_logs.start(root.name)
+                        history_key, _ = self.resource_logs.start(str(root.parent), root.name)
                         start_line = f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] [开始] 处理资源目录: {root}\n"
                     else:
                         start_line = f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] [开始] 处理资源目录: {root}\n"
                     resource_lines.append(start_line)
                     if self.resource_logs:
                         try:
-                            self.resource_logs.append(root.name, start_line)
+                            self.resource_logs.append(str(root.parent), root.name, start_line)
                         except Exception:
                             pass
                     if self.on_activity:
@@ -206,7 +206,8 @@ class ResourcePipeline:
                 if self.resource_logs and history_key:
                     try:
                         final_status = "失败" if any("[错误]" in line for line in resource_lines) else "成功"
-                        self.resource_logs.finish(root.name, history_key, "".join(resource_lines), final_status)
+                        self.resource_logs.finish(str(root.parent), root.name, history_key,
+                                                  "".join(resource_lines), final_status)
                     except Exception:
                         pass
                 if self.log == resource_log:

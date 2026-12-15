@@ -97,7 +97,7 @@ async function loadResources() {
   try {
     const rows = await api(`/api/resources?q=${encodeURIComponent($('#resource-query').value.trim())}`);
     rows.sort((a, b) => String(b.updated_at).localeCompare(String(a.updated_at)));
-    $('#resource-rows').innerHTML = rows.map((row, index) => `<tr data-name="${escapeHtml(row.resource_name)}"><td class="resource-index">${index + 1}</td><td>${escapeHtml(row.resource_name)}</td><td>${escapeHtml(row.status)}</td><td>${escapeHtml(row.updated_at)}</td></tr>`).join('') || '<tr><td colspan="4" class="muted">没有找到资源记录</td></tr>';
+    $('#resource-rows').innerHTML = rows.map((row, index) => `<tr data-name="${escapeHtml(row.resource_name)}" data-directory="${escapeHtml(row.monitor_directory)}"><td class="resource-index">${index + 1}</td><td>${escapeHtml(row.monitor_directory)}</td><td>${escapeHtml(row.resource_name)}</td><td>${escapeHtml(row.status)}</td><td>${escapeHtml(row.updated_at)}</td></tr>`).join('') || '<tr><td colspan="5" class="muted">没有找到资源记录</td></tr>';
   } catch (error) { toast(error.message); }
 }
 $('#resource-search').addEventListener('submit', (event) => { event.preventDefault(); loadResources(); });
@@ -106,9 +106,9 @@ $('#resource-rows').addEventListener('click', async (event) => {
   const row = event.target.closest('tr[data-name]'); if (!row) return;
   document.querySelectorAll('#resource-rows tr').forEach((item) => item.classList.remove('selected')); row.classList.add('selected');
   try {
-    const item = await api(`/api/resources/${encodeURIComponent(row.dataset.name)}`);
+     const item = await api(`/api/resources/${encodeURIComponent(row.dataset.name)}?directory=${encodeURIComponent(row.dataset.directory)}`);
     const history = Object.entries(item.history_log || {}).sort(([a],[b]) => b.localeCompare(a)).map(([date,text]) => `<section class="history-entry"><h3 class="history-date">${escapeHtml(date)}</h3><pre class="resource-log-text">${escapeHtml(text)}</pre></section>`).join('') || '<span class="muted">暂无历史记录</span>';
-    $('#resource-detail').innerHTML = `<h3>${escapeHtml(item.resource_name)} · 本次解压日志</h3><pre class="resource-log-text current-resource-log">${escapeHtml(item.current_log || '暂无日志')}</pre><h3 class="history-heading">历史解压日志</h3>${history}`;
+     $('#resource-detail').innerHTML = `<h3>${escapeHtml(item.monitor_directory)} / ${escapeHtml(item.resource_name)} · 本次解压日志</h3><pre class="resource-log-text current-resource-log">${escapeHtml(item.current_log || '暂无日志')}</pre><h3 class="history-heading">历史解压日志</h3>${history}`;
   } catch (error) { toast(error.message); }
 });
 

@@ -239,9 +239,8 @@ def get_resources(q: str = ""):
 
 
 @app.get("/api/resources/{name}")
-def get_resource(name: str):
-    rows = _service().resource_logs.search(name)
-    row = next((item for item in rows if item["resource_name"] == name), None)
+def get_resource(name: str, directory: str = ""):
+    row = _service().resource_logs.get(directory, name)
     if row is None:
         raise HTTPException(status_code=404, detail="未找到资源")
     try:

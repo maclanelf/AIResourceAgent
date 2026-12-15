@@ -26,13 +26,15 @@ class ResourceLogsTab(ttk.Frame):
         ttk.Button(toolbar, text="查询", command=self.refresh).pack(side="left")
         ttk.Button(toolbar, text="刷新", command=self.refresh).pack(side="left", padx=6)
 
-        columns = ("index", "resource", "status", "updated")
+        columns = ("index", "directory", "resource", "status", "updated")
         self.tree = ttk.Treeview(self, columns=columns, show="headings", height=9)
         self.tree.heading("index", text="序号")
+        self.tree.heading("directory", text="监控目录")
         self.tree.heading("resource", text="资源名称")
         self.tree.heading("status", text="解压状态")
         self.tree.heading("updated", text="最近更新")
         self.tree.column("index", width=55, anchor="center", stretch=False)
+        self.tree.column("directory", width=280, anchor="w")
         self.tree.column("resource", width=280, anchor="w")
         self.tree.column("status", width=100, anchor="center")
         self.tree.column("updated", width=170, anchor="center")
@@ -74,24 +76,25 @@ class ResourceLogsTab(ttk.Frame):
 
     def refresh(self) -> None:
         selected = self.tree.selection()
-        selected_name = self.tree.item(selected[0], "values")[0] if selected else None
+        selected_id = selected[0] if selected else None
         for item in self.tree.get_children():
             self.tree.delete(item)
         for index, row in enumerate(self.store.search(self.query_var.get()), start=1):
-            self.tree.insert("", "end", iid=row["resource_name"], values=(
-                index, row["resource_name"], row["status"], row["updated_at"],
+            item_id = f"{row['monitor_directory']}\0{row['resource_name']}"
+            self.tree.insert("", "end", iid=item_id, values=(
+                index, row["monitor_directory"], row["resource_name"], row["status"], row["updated_at"],
             ))
-        if selected_name and self.tree.exists(selected_name):
-            self.tree.selection_set(selected_name)
+        if selected_id and self.tree.exists(selected_id):
+            self.tree.selection_set(selected_id)
             self._show_selected()
 
     def _show_selected(self, _event=None) -> None:
         selection = self.tree.selection()
         if not selection:
             return
-        name = self.tree.item(selection[0], "values")[0]
-        rows = self.store.search(name)
-        row = next((item for item in rows if item["resource_name"] == name), None)
+        values = self.tree.item(selection[0], "values")
+        directory, name = values[1], values[2]
+        row = self.store.get(directory, name)
         if row is None:
             return
         history = json.loads(row["history_log"] or "{}")

@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#0f172a">
   <title>AIResourceAgent - 智能资源解压</title>
-  <link rel="stylesheet" href="/static/style.css?v=20261215-status-pulse">
+  <link rel="stylesheet" href="/static/style.css?v=20261215-resource-directory">
 </head>
 <body>
   <header class="topbar">
@@ -29,11 +29,11 @@
     </section>
     <section class="view" id="view-resources">
       <div class="page-heading"><div><p class="eyebrow">PROCESS HISTORY</p><h1>资源日志</h1><p class="muted">查看资源解压状态及处理历史</p></div></div>
-      <article class="panel resource-panel"><form class="search-row" id="resource-search"><input id="resource-query" placeholder="按资源名称搜索"><button class="button secondary">查询</button><button class="button ghost" type="button" id="resource-refresh">刷新</button></form><div class="table-wrap"><table><thead><tr><th>序号</th><th>资源名称</th><th>解压状态</th><th>最近更新</th></tr></thead><tbody id="resource-rows"></tbody></table></div><div class="resource-detail" id="resource-detail"><span class="muted">选择一条资源查看处理日志</span></div></article>
+      <article class="panel resource-panel"><form class="search-row" id="resource-search"><input id="resource-query" placeholder="按监控目录或资源名称搜索"><button class="button secondary">查询</button><button class="button ghost" type="button" id="resource-refresh">刷新</button></form><div class="table-wrap"><table><thead><tr><th>序号</th><th>监控目录</th><th>资源名称</th><th>解压状态</th><th>最近更新</th></tr></thead><tbody id="resource-rows"></tbody></table></div><div class="resource-detail" id="resource-detail"><span class="muted">选择一条资源查看处理日志</span></div></article>
     </section>
     <footer>AIResourceAgent <span id="version"></span><span id="env-file"></span></footer>
   </main>
   <div id="toast" role="status" class="toast"></div>
-  <script src="/static/app.js?v=20261215-status-pulse" defer></script>
+  <script src="/static/app.js?v=20261215-resource-directory" defer></script>
 </body>
 </html>
