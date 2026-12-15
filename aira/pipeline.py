@@ -126,7 +126,7 @@ class ResourcePipeline:
             if cancelled.is_set() or key in self._pending or root in self._active:
                 return False
             self._pending.add(key)
-            self._queue.put((root, settings, cancelled, busy))
+            self._queue.put((root, settings, cancelled, busy, time.monotonic()))
             return True
 
     @property
@@ -136,7 +136,7 @@ class ResourcePipeline:
 
     def _run(self) -> None:
         while True:
-            root, settings, cancelled, busy = self._queue.get()
+            root, settings, cancelled, busy, queued_at = self._queue.get()
             with self._lock:
                 self._pending.discard((root, cancelled))
                 self._active.add(root)
@@ -155,12 +155,21 @@ class ResourcePipeline:
                         pass
 
             try:
-                if cancelled.is_set() or busy():
+                self.log("信息", f"队列开始处理: {root}，已等待 {time.monotonic() - queued_at:.1f} 秒")
+                if cancelled.is_set():
+                    self.log("等待", f"队列任务已取消，跳过资源: {root}")
+                    continue
+                if busy():
+                    self.log("等待", f"目录仍有文件处于稳定检测中，跳过本次任务: {root}；文件稳定后会重新入队")
                     continue
                 if is_link(root) or not root.is_dir():
+                    self.log("等待", f"队列目录不存在或是链接，跳过资源: {root}")
                     continue
                 self.log = resource_log
                 files, dirs = _inventory(root, settings.watch_exclude_list)
+                if not files:
+                    self.log("信息", f"目录没有可处理文件，跳过资源: {root}")
+                    continue
                 snapshot = {path: _signature(path) for path in files}
                 previous = self._last.get(root)
                 if snapshot and (previous is None or any(previous.get(path) != sig for path, sig in snapshot.items())):
@@ -185,9 +194,12 @@ class ResourcePipeline:
                         # completed resource directory.
                         final_files, _ = _inventory(root, settings.watch_exclude_list)
                         self._last[root] = {path: _signature(path) for path in final_files}
+                        self.log("信息", f"队列任务处理结束: {root}，结果: {final_status}")
                     finally:
                         if self.on_activity:
                             self.on_activity(False)
+                else:
+                    self.log("信息", f"目录内容与上次处理快照相同，跳过重复任务: {root}")
             except Exception as exc:
                 self.log("错误", f"处理 {root} 失败: {type(exc).__name__}: {exc}")
             finally:

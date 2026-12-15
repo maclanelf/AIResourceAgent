@@ -28,7 +28,7 @@ async function refreshStatus() {
     $('#toggle').textContent = status.running ? '停止监控' : '开始监控';
     const indicator = $('.live-indicator');
     indicator.classList.toggle('running', status.running);
-    indicator.classList.toggle('busy', status.running && status.extracting);
+    indicator.classList.toggle('busy', Boolean(status.extracting));
     indicator.classList.toggle('stopped', !status.running);
   } catch (error) { $('#system-status').textContent = error.message; }
 }
