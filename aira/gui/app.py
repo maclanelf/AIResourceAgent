@@ -7,6 +7,7 @@ from aira import __version__, sevenzip
 from aira.config import get_settings
 from aira.gui.config_tab import ConfigTab
 from aira.gui.monitor_tab import MonitorTab
+from aira.gui.resource_logs_tab import ResourceLogsTab
 
 
 class Application:
@@ -94,8 +95,10 @@ class Application:
 
         self.monitor_tab = MonitorTab(self.notebook)
         self.config_tab = ConfigTab(self.notebook, self)
+        self.resource_logs_tab = ResourceLogsTab(self.notebook)
         self.notebook.add(self.monitor_tab, text="  运行监控  ")
         self.notebook.add(self.config_tab, text="  配置  ")
+        self.notebook.add(self.resource_logs_tab, text="  资源日志  ")
         self.notebook.select(self.monitor_tab)
 
     def update_header(self) -> None:

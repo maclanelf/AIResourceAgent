@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import tempfile
 import threading
+import time
 import zipfile
 from pathlib import Path
 from typing import Callable
@@ -22,6 +23,7 @@ from aira.formats import format_info, match_volume, probe_archive_format
 from aira.info_api import query_unpack_info
 from aira.naming import annotated_7z_groups, numbered_name_group
 from aira.passwords import build_password_candidates, hints_from_text
+from aira.resource_log import ResourceLogStore
 from aira.sevenzip import hidden_process_options, resolve_7z
 from aira.watch_rules import IGNORE_NAMES, ignored_resource_directory, is_excluded_name, is_link
 
@@ -105,9 +107,11 @@ def _trash(path: Path) -> None:
 class ResourcePipeline:
     """Single worker shared by all watched roots in the monitor tab."""
 
-    def __init__(self, log: Callable[[str, str], None], on_activity: Callable[[bool], None] | None = None) -> None:
+    def __init__(self, log: Callable[[str, str], None], on_activity: Callable[[bool], None] | None = None,
+                 resource_logs: ResourceLogStore | None = None) -> None:
         self.log = log
         self.on_activity = on_activity
+        self.resource_logs = resource_logs
         self._queue: queue.Queue = queue.Queue()
         self._pending: set[tuple[Path, threading.Event]] = set()
         self._active: set[Path] = set()
@@ -131,19 +135,46 @@ class ResourcePipeline:
             with self._lock:
                 self._pending.discard((root, cancelled))
                 self._active.add(root)
+            resource_lines: list[str] = []
+            original_log = self.log
+            history_key: str | None = None
+
+            def resource_log(level: str, message: str) -> None:
+                original_log(level, message)
+                line = f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] [{level}] {message.strip()}\n"
+                resource_lines.append(line)
+                if self.resource_logs:
+                    try:
+                        self.resource_logs.append(root.name, line)
+                    except Exception:
+                        pass
+
             try:
                 if cancelled.is_set() or busy():
                     continue
                 if is_link(root) or not root.is_dir():
                     continue
+                self.log = resource_log
                 files, dirs = _inventory(root, settings.watch_exclude_list)
                 snapshot = {path: _signature(path) for path in files}
                 previous = self._last.get(root)
                 if snapshot and (previous is None or any(previous.get(path) != sig for path, sig in snapshot.items())):
+                    if self.resource_logs:
+                        history_key, _ = self.resource_logs.start(root.name)
+                        start_line = f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] [开始] 处理资源目录: {root}\n"
+                    else:
+                        start_line = f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] [开始] 处理资源目录: {root}\n"
+                    resource_lines.append(start_line)
+                    if self.resource_logs:
+                        try:
+                            self.resource_logs.append(root.name, start_line)
+                        except Exception:
+                            pass
                     if self.on_activity:
                         self.on_activity(True)
                     try:
                         self.process(root, settings, files, dirs)
+                        final_status = "失败" if any("[错误]" in line for line in resource_lines) else "成功"
                         # Watchdog sees our own flatten/rename/recycle operations. Store
                         # the post-processing snapshot so those events do not requeue a
                         # completed resource directory.
@@ -155,6 +186,14 @@ class ResourcePipeline:
             except Exception as exc:
                 self.log("错误", f"处理 {root} 失败: {type(exc).__name__}: {exc}")
             finally:
+                if self.resource_logs and history_key:
+                    try:
+                        final_status = "失败" if any("[错误]" in line for line in resource_lines) else "成功"
+                        self.resource_logs.finish(root.name, history_key, "".join(resource_lines), final_status)
+                    except Exception:
+                        pass
+                if self.log == resource_log:
+                    self.log = original_log
                 with self._lock:
                     self._active.discard(root)
 

@@ -13,6 +13,7 @@ from typing import Callable
 from aira.config import get_settings
 from aira.gui.watcher import ArchiveWatcher
 from aira.pipeline import ResourcePipeline
+from aira.resource_log import ResourceLogStore
 
 LOG_TAGS = {
     "信息": "#cbd5e1",
@@ -39,7 +40,8 @@ class MonitorTab(ttk.Frame):
         self._log_dir.mkdir(parents=True, exist_ok=True)
         self._log_date = date.today()
         self._log_path = self._log_dir / f"{self._log_date.isoformat()}.log"
-        self._pipeline = ResourcePipeline(self.log, self._set_extracting)
+        resource_logs = ResourceLogStore(get_settings().workdir_path / ".aira" / "resource_logs.sqlite3")
+        self._pipeline = ResourcePipeline(self.log, self._set_extracting, resource_logs)
         self._cancelled = threading.Event()
         self.status_var = tk.StringVar(value="已停止")
         self.stats_var = tk.StringVar(value="已检测 0")
