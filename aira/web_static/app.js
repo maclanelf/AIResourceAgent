@@ -93,23 +93,61 @@ $('#config-form').addEventListener('submit', async (event) => {
   catch (error) { toast(error.message); $('#config-message').textContent = error.message; }
 });
 
-async function loadResources() {
+const resourcePageSize = 5;
+const resourcePages = {all: 0, failed: 0};
+let resourceFilter = 'all';
+let resourceRows = [];
+let resourceRequest = 0;
+const resourceDetailPlaceholder = '<span class="muted">选择一条资源查看处理日志</span>';
+
+function renderResources() {
+  const rows = resourceFilter === 'failed' ? resourceRows.filter((row) => row.status === '失败') : resourceRows;
+  const pageCount = Math.max(1, Math.ceil(rows.length / resourcePageSize));
+  const page = Math.max(0, Math.min(resourcePages[resourceFilter], pageCount - 1));
+  resourcePages[resourceFilter] = page;
+  const start = page * resourcePageSize;
+  const emptyMessage = resourceFilter === 'failed' ? '没有找到失败记录' : '没有找到资源记录';
+  $('#resource-rows').innerHTML = rows.slice(start, start + resourcePageSize).map((row, index) => `<tr data-name="${escapeHtml(row.resource_name)}" data-directory="${escapeHtml(row.monitor_directory)}"><td class="resource-index">${start + index + 1}</td><td>${escapeHtml(row.monitor_directory)}</td><td>${escapeHtml(row.resource_name)}</td><td>${escapeHtml(row.status)}</td><td>${escapeHtml(row.updated_at)}</td></tr>`).join('') || `<tr><td colspan="5" class="muted">${emptyMessage}</td></tr>`;
+  $('#resource-detail').innerHTML = resourceDetailPlaceholder;
+  $('#resource-page').textContent = `第 ${page + 1} / ${pageCount} 页，共 ${rows.length} 条`;
+  $('#resource-prev').disabled = page === 0;
+  $('#resource-next').disabled = page === pageCount - 1;
+}
+
+async function loadResources(resetPages = false) {
+  const request = ++resourceRequest;
   try {
     const rows = await api(`/api/resources?q=${encodeURIComponent($('#resource-query').value.trim())}`);
-    rows.sort((a, b) => String(b.updated_at).localeCompare(String(a.updated_at)));
-    $('#resource-rows').innerHTML = rows.map((row, index) => `<tr data-name="${escapeHtml(row.resource_name)}" data-directory="${escapeHtml(row.monitor_directory)}"><td class="resource-index">${index + 1}</td><td>${escapeHtml(row.monitor_directory)}</td><td>${escapeHtml(row.resource_name)}</td><td>${escapeHtml(row.status)}</td><td>${escapeHtml(row.updated_at)}</td></tr>`).join('') || '<tr><td colspan="5" class="muted">没有找到资源记录</td></tr>';
-  } catch (error) { toast(error.message); }
+    if (request !== resourceRequest) return;
+    resourceRows = rows;
+    if (resetPages) resourcePages.all = resourcePages.failed = 0;
+    renderResources();
+  } catch (error) { if (request === resourceRequest) toast(error.message); }
 }
-$('#resource-search').addEventListener('submit', (event) => { event.preventDefault(); loadResources(); });
-$('#resource-refresh').addEventListener('click', loadResources);
+document.querySelectorAll('[data-resource-filter]').forEach((button, _, buttons) => button.addEventListener('click', () => {
+  if (resourceFilter === button.dataset.resourceFilter) return;
+  resourceFilter = button.dataset.resourceFilter;
+  buttons.forEach((item) => item.setAttribute('aria-pressed', String(item === button)));
+  renderResources();
+}));
+$('#resource-prev').addEventListener('click', () => { resourcePages[resourceFilter]--; renderResources(); });
+$('#resource-next').addEventListener('click', () => { resourcePages[resourceFilter]++; renderResources(); });
+$('#resource-search').addEventListener('submit', (event) => { event.preventDefault(); loadResources(true); });
+$('#resource-refresh').addEventListener('click', () => loadResources());
 $('#resource-rows').addEventListener('click', async (event) => {
   const row = event.target.closest('tr[data-name]'); if (!row) return;
   document.querySelectorAll('#resource-rows tr').forEach((item) => item.classList.remove('selected')); row.classList.add('selected');
+  $('#resource-detail').innerHTML = '<span class="muted">正在读取处理日志…</span>';
   try {
-     const item = await api(`/api/resources/${encodeURIComponent(row.dataset.name)}?directory=${encodeURIComponent(row.dataset.directory)}`);
+    const item = await api(`/api/resources/${encodeURIComponent(row.dataset.name)}?directory=${encodeURIComponent(row.dataset.directory)}`);
+    if (!row.isConnected || !row.classList.contains('selected')) return;
     const history = Object.entries(item.history_log || {}).sort(([a],[b]) => b.localeCompare(a)).map(([date,text]) => `<section class="history-entry"><h3 class="history-date">${escapeHtml(date)}</h3><pre class="resource-log-text">${escapeHtml(text)}</pre></section>`).join('') || '<span class="muted">暂无历史记录</span>';
-     $('#resource-detail').innerHTML = `<h3>${escapeHtml(item.monitor_directory)} / ${escapeHtml(item.resource_name)} · 本次解压日志</h3><pre class="resource-log-text current-resource-log">${escapeHtml(item.current_log || '暂无日志')}</pre><h3 class="history-heading">历史解压日志</h3>${history}`;
-  } catch (error) { toast(error.message); }
+    $('#resource-detail').innerHTML = `<h3>${escapeHtml(item.monitor_directory)} / ${escapeHtml(item.resource_name)} · 本次解压日志</h3><pre class="resource-log-text current-resource-log">${escapeHtml(item.current_log || '暂无日志')}</pre><h3 class="history-heading">历史解压日志</h3>${history}`;
+  } catch (error) {
+    if (!row.isConnected || !row.classList.contains('selected')) return;
+    $('#resource-detail').innerHTML = resourceDetailPlaceholder;
+    toast(error.message);
+  }
 });
 
 refreshStatus(); refreshLogs(); setInterval(refreshStatus, 2500); setInterval(refreshLogs, 1500);
